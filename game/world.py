@@ -1,0 +1,153 @@
+from dataclasses import dataclass, field
+from enum import StrEnum
+from random import Random
+
+from pygame import Vector2
+
+from game.combat import CombatState, add_feedback, apply_god_contact, step_combat
+from game import config as cfg
+from game.config import ARENA_HEIGHT, ARENA_WIDTH, COMBAT_TIME_LIMIT, BossKind
+from game.entities import ArmorPiece, Boss, EnemyDefeat, FeedbackKind, Player
+from game.progression import ProgressionState, drop_god_reward, grant_boss_piece
+from game.progression import step_god_pickup, step_progression, step_upgrade_choice
+
+
+class Outcome(StrEnum):
+    PASSED = "APROBADO"
+    EXPELLED = "EXPULSADO"
+
+
+BOSS_ENTRANCES = ((230, 155), (1040, 155), (235, 565), (1045, 565))
+
+
+def clamp_player_position(position: Vector2, radius: int) -> None:
+    position.x = max(radius, min(position.x, ARENA_WIDTH - radius))
+    position.y = max(radius, min(position.y, ARENA_HEIGHT - radius))
+
+
+@dataclass
+class World:
+    player: Player = field(default_factory=Player)
+    combat: CombatState = field(default_factory=CombatState)
+    rng: Random = field(default_factory=Random)
+    progression: ProgressionState = field(default_factory=ProgressionState)
+    time_remaining: float = COMBAT_TIME_LIMIT
+    upgrade_choice: int | None = field(default=None, init=False)
+    progression_rng: Random = field(init=False, repr=False)
+    spawned_bosses: set[BossKind] = field(default_factory=set)
+    final_defeated: bool = False
+    last_reward: ArmorPiece | None = None
+    reward_remaining: float = 0.0
+    final_burst_position: Vector2 | None = None
+    final_burst_remaining: float = 0.0
+
+    def __post_init__(self) -> None:
+        self.player.weapon_level = self.progression.level
+        # La progresión es reproducible sin consumir números del RNG de combate.
+        self.progression_rng = Random()
+        self.progression_rng.setstate(self.rng.getstate())
+        if self.progression.god_random_time is None:
+            god_rng = Random()
+            god_rng.setstate(self.rng.getstate())
+            self.progression.god_random_time = god_rng.uniform(*cfg.GOD_RANDOM_DROP_WINDOW)
+
+    @property
+    def phase(self) -> int:
+        return len(self.player.pieces)
+
+    @property
+    def outcome(self) -> Outcome | None:
+        if self.time_remaining <= 0 or self.player.hp <= 0:
+            return Outcome.EXPELLED
+        if self.final_defeated and self.player.tiger_form:
+            return Outcome.PASSED
+        return None
+
+    @property
+    def victory_banner_visible(self) -> bool:
+        return self.outcome == Outcome.PASSED and self.final_burst_remaining == 0
+
+    def step(self, movement: Vector2, dt: float) -> list[EnemyDefeat]:
+        choice = self.upgrade_choice
+        self.upgrade_choice = None
+        # El estallido sigue avanzando aunque la victoria ya haya detenido el combate.
+        if self.final_burst_remaining > 0:
+            self.final_burst_remaining = max(0.0, self.final_burst_remaining - dt)
+            if self.final_burst_remaining <= 1e-9:
+                self.final_burst_remaining = 0.0
+                self.final_burst_position = None
+        if self.outcome is not None:
+            return []
+        self.time_remaining = max(0.0, self.time_remaining - dt)
+        player = self.player
+        player.god_travel.update(0, 0)
+        if self.time_remaining <= 1e-9:
+            self.time_remaining = 0.0
+            player.god_remaining = 0.0
+            player.god_origin = None
+            return []
+
+        boosted_time = min(dt, player.god_remaining)
+        boosted_distance = player.movement_speed * boosted_time
+        displacement = boosted_distance + player.speed * (dt - boosted_time)
+        player.god_remaining = max(0.0, player.god_remaining - dt)
+        if player.god_remaining <= 1e-9:
+            player.god_remaining = 0.0
+            player.god_origin = None
+        if self.progression.upgrade_pending:
+            hp_before = player.hp
+            step_upgrade_choice(self.progression, player, dt, choice)
+            add_feedback(self.combat, player.position, player.hp - hp_before, FeedbackKind.HEAL)
+            return []
+
+        if movement.length_squared() > 1:
+            movement = movement.normalize()
+
+        start = player.position.copy() if boosted_time > 0 else None
+        player.position += movement * displacement
+        clamp_player_position(player.position, player.radius)
+        god_activated = step_god_pickup(self.progression, player, COMBAT_TIME_LIMIT - self.time_remaining)
+        self.reward_remaining = max(0.0, self.reward_remaining - dt)
+        self.spawn_due_bosses()
+        if start is not None:
+            boosted_end = player.position if boosted_time == dt else start + movement * boosted_distance
+            clamp_player_position(boosted_end, player.radius)
+            player.god_travel.update(boosted_end - start)
+            apply_god_contact(self.combat, player, start, boosted_end, boosted_time)
+        if god_activated:
+            apply_god_contact(self.combat, player, player.position, player.position, dt)
+        defeats = step_combat(self.combat, player, dt, self.rng)
+        if player.hp <= 0:
+            return defeats
+
+        hp_before, xp_before = player.hp, self.progression.xp_collected
+        for boss in self.combat.boss_defeats:
+            if boss == BossKind.FINAL:
+                self.final_defeated = True
+                if self.combat.final_defeat_position is not None:
+                    self.final_burst_position = self.combat.final_defeat_position.copy()
+                    self.final_burst_remaining = cfg.FINAL_DEFEAT_ANIMATION_TIME
+            piece = grant_boss_piece(player, boss)
+            if piece is not None:
+                player.hp = min(player.max_hp, player.hp + cfg.MINIBOSS_HEAL)
+                self.last_reward = piece
+                self.reward_remaining = cfg.REWARD_DISPLAY_TIME
+                if boss == BossKind.TU2 and self.combat.tu2_defeat_position is not None:
+                    drop_god_reward(self.progression, player, self.combat.tu2_defeat_position)
+
+        step_progression(self.progression, player, defeats, dt, self.progression_rng)
+        add_feedback(self.combat, player.position, player.hp - hp_before, FeedbackKind.HEAL)
+        add_feedback(self.combat, player.position, self.progression.xp_collected - xp_before, FeedbackKind.XP)
+        return defeats
+
+    def spawn_due_bosses(self) -> None:
+        elapsed = COMBAT_TIME_LIMIT - self.time_remaining
+        for (kind, spawn_time), entrance in zip(cfg.BOSS_SCHEDULE.items(), BOSS_ENTRANCES, strict=True):
+            if elapsed + 1e-9 < spawn_time or kind in self.spawned_bosses:
+                continue
+            position = Vector2(entrance)
+            if self.player.position.distance_squared_to(position) < cfg.SPAWN_MIN_DISTANCE**2:
+                position = Vector2(max(BOSS_ENTRANCES, key=self.player.position.distance_squared_to))
+            timer = cfg.TU1_BEAM_FIRST_DELAY if kind == BossKind.TU1 else cfg.BOSS_WARMUP + 0.6
+            self.combat.enemies.append(Boss(kind, position, timer=timer))
+            self.spawned_bosses.add(kind)
