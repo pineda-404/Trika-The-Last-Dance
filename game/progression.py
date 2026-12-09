@@ -82,7 +82,7 @@ def grant_boss_piece(player: Player, boss: BossKind) -> ArmorPiece | None:
 
 
 def nearby_god_position(player: Player, distance: float) -> Vector2:
-    center = Vector2(cfg.ARENA_WIDTH / 2, cfg.ARENA_HEIGHT / 2)
+    center = Vector2((cfg.PLAYFIELD_LEFT + cfg.PLAYFIELD_RIGHT) / 2, (cfg.PLAYFIELD_TOP + cfg.PLAYFIELD_BOTTOM) / 2)
     direction = center - player.position or Vector2(1, 0)
     return player.position + direction.normalize() * distance
 
@@ -172,7 +172,11 @@ def step_progression(
         player.weapon_level = state.level
         available = [upgrade for upgrade in UPGRADES if player.upgrade_counts.get(upgrade, 0) < cfg.UPGRADE_LIMITS[upgrade]]
         if available:
-            state.upgrades = tuple(rng.sample(available, min(3, len(available))))
+            if state.level == 2 and Upgrade.WIRED_MOUSE in available:
+                available.remove(Upgrade.WIRED_MOUSE)
+                state.upgrades = (Upgrade.WIRED_MOUSE, *rng.sample(available, min(2, len(available))))
+            else:
+                state.upgrades = tuple(rng.sample(available, min(3, len(available))))
             state.choice_remaining = cfg.UPGRADE_CHOICE_TIME
             state.offer_cooldown = cfg.UPGRADE_MIN_INTERVAL
 

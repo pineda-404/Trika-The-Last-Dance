@@ -18,6 +18,10 @@ from game.config import (
     PLAYER_PICKUP_RADIUS,
     PLAYER_RADIUS,
     PLAYER_SPEED,
+    PLAYFIELD_BOTTOM,
+    PLAYFIELD_LEFT,
+    PLAYFIELD_RIGHT,
+    PLAYFIELD_TOP,
     Upgrade,
     WeaponKind,
 )
@@ -31,7 +35,9 @@ class ArmorPiece(Enum):
 
 @dataclass
 class Player:
-    position: Vector2 = field(default_factory=lambda: Vector2(ARENA_WIDTH / 2, ARENA_HEIGHT / 2))
+    position: Vector2 = field(
+        default_factory=lambda: Vector2((PLAYFIELD_LEFT + PLAYFIELD_RIGHT) / 2, (PLAYFIELD_TOP + PLAYFIELD_BOTTOM) / 2)
+    )
     speed: float = PLAYER_SPEED
     radius: int = PLAYER_RADIUS
     hp: float = PLAYER_MAX_HP
@@ -47,6 +53,7 @@ class Player:
     god_origin: Vector2 | None = None
     god_travel: Vector2 = field(default_factory=Vector2)
     weapon_level: int = 1
+    facing: Vector2 = field(default_factory=lambda: Vector2(1, 0))
 
     @property
     def primary_damage_multiplier(self) -> float:

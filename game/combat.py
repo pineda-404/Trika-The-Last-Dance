@@ -35,7 +35,18 @@ class PixelScan:
 
 
 @dataclass
+class MouseSwing:
+    position: Vector2
+    tip: Vector2
+    start: Vector2
+    age: float = 0.0
+    hit: set[int] = field(default_factory=set)
+
+
+@dataclass
 class CombatState:
+    mouse: MouseSwing | None = None
+    mouse_cooldown: float = 0.0
     enemies: list[Enemy] = field(default_factory=list)
     projectiles: list[Projectile] = field(default_factory=list)
     spawn_warnings: list[SpawnWarning] = field(default_factory=list)
@@ -77,6 +88,7 @@ def step_combat(state: CombatState, player: Player, dt: float, rng: Random) -> l
     state.explosions = [explosion for explosion in state.explosions if explosion.remaining > 0]
 
     # Un proyectil que alcanza al Examen armado aún puede interrumpir la explosión.
+    step_mouse(state, player, dt)
     advance_projectiles(state, player, dt)
     advance_damage_zones(state, player, dt)
     defeats = []
@@ -112,6 +124,44 @@ def step_combat(state: CombatState, player: Player, dt: float, rng: Random) -> l
     advance_spawns(state, player, dt, rng)
     step_weapons(state, player, dt)
     return defeats
+
+
+def step_mouse(state: CombatState, player: Player, dt: float) -> None:
+    rank = player.upgrade_counts.get(Upgrade.WIRED_MOUSE, 0)
+    if not rank:
+        return
+    swing = state.mouse
+    if swing is None:
+        state.mouse_cooldown = max(0.0, state.mouse_cooldown - dt)
+        if state.mouse_cooldown or not state.enemies:
+            return
+        start = player.position.copy()
+        tip = start + player.facing * cfg.MOUSE_REACH[rank - 1] * player.range_multiplier
+        tip.x = max(cfg.PLAYFIELD_LEFT + 8, min(cfg.PLAYFIELD_RIGHT - 8, tip.x))
+        tip.y = max(cfg.PLAYFIELD_TOP + 8, min(cfg.PLAYFIELD_BOTTOM - 8, tip.y))
+        swing = state.mouse = MouseSwing(start.copy(), tip, start)
+
+    swing.age += dt
+    return_at = cfg.MOUSE_OUT_TIME + (cfg.MOUSE_HOLD_TIME if rank == 3 else 0)
+    previous = swing.position.copy()
+    if swing.age <= return_at:
+        swing.position = swing.start.lerp(swing.tip, min(1, swing.age / cfg.MOUSE_OUT_TIME))
+    else:
+        swing.position.move_towards_ip(player.position, cfg.MOUSE_RETURN_SPEED * dt)
+    for enemy in state.enemies:
+        if enemy.hp <= 0 or id(enemy) in swing.hit:
+            continue
+        cable = distance_to_segment_squared(enemy.position, player.position, swing.position)
+        head = distance_to_segment_squared(enemy.position, previous, swing.position)
+        if cable <= (enemy.stats.radius + 3)**2 or head <= (enemy.stats.radius + 8)**2:
+            damage = cfg.MOUSE_DAMAGE * player.primary_damage_multiplier
+            enemy.hp -= damage
+            enemy.health_visible_until = state.elapsed + cfg.ENEMY_HEALTH_TIME
+            add_feedback(state, enemy.position, damage, FeedbackKind.ENEMY_DAMAGE)
+            swing.hit.add(id(enemy))
+    if swing.age > return_at and swing.position == player.position:
+        state.mouse = None
+        state.mouse_cooldown = cfg.MOUSE_COOLDOWN / player.weapon_fire_rate_multiplier
 
 
 def step_weapons(state: CombatState, player: Player, dt: float) -> None:
@@ -280,8 +330,8 @@ def advance_projectiles(state: CombatState, player: Player, dt: float) -> None:
 
         shot.position += offset
         shot.remaining_range -= distance
-        if (shot.remaining_range > 0 and 0 <= shot.position.x <= cfg.ARENA_WIDTH
-                and 0 <= shot.position.y <= cfg.ARENA_HEIGHT):
+        if (shot.remaining_range > 0 and cfg.PLAYFIELD_LEFT <= shot.position.x <= cfg.PLAYFIELD_RIGHT
+                and cfg.PLAYFIELD_TOP <= shot.position.y <= cfg.PLAYFIELD_BOTTOM):
             active.append(shot)
     state.projectiles = active
     for target, damage in damage_numbers.values():
@@ -300,8 +350,8 @@ def record_projectile_hit(state: CombatState, target: Enemy, amount: float,
 def move_enemy(enemy: Enemy, offset: Vector2) -> None:
     enemy.position += offset
     radius = enemy.stats.radius
-    enemy.position.x = max(radius, min(enemy.position.x, cfg.ARENA_WIDTH - radius))
-    enemy.position.y = max(radius, min(enemy.position.y, cfg.ARENA_HEIGHT - radius))
+    enemy.position.x = max(cfg.PLAYFIELD_LEFT + radius, min(enemy.position.x, cfg.PLAYFIELD_RIGHT - radius))
+    enemy.position.y = max(cfg.PLAYFIELD_TOP + radius, min(enemy.position.y, cfg.PLAYFIELD_BOTTOM - radius))
 
 
 def separate_basics(enemies: list[Enemy], dt: float) -> None:
@@ -334,33 +384,33 @@ def step_enemy(state: CombatState, enemy: Enemy, player: Player, dt: float) -> b
         contact = player.radius + enemy.stats.radius
         if player.position.distance_squared_to(enemy.position) <= contact**2:
             hurt_player(state, player, enemy.damage)
-    elif enemy.kind == EnemyKind.EXAM:
-        return step_exam(state, enemy, player, direction, distance, dt)
+    elif enemy.kind == EnemyKind.DEADLINE:
+        return step_deadline(state, enemy, player, direction, distance, dt)
     elif enemy.kind == EnemyKind.COMPUTER:
         step_computer(state, enemy, player, direction, distance, dt)
-    elif enemy.kind == EnemyKind.DEADLINE:
-        step_deadline(state, enemy, player, direction, distance, dt)
+    elif enemy.kind == EnemyKind.EXAM:
+        step_exam(state, enemy, player, direction, distance, dt)
     return False
 
 
-def step_exam(
+def step_deadline(
     state: CombatState, enemy: Enemy, player: Player, direction: Vector2, distance: float, dt: float
 ) -> bool:
     if enemy.phase == EnemyPhase.WARNING:
         enemy.timer -= dt
         if enemy.timer > 0:
             return False
-        if distance <= cfg.EXAM_BLAST_RADIUS + player.radius:
+        if distance <= cfg.DEADLINE_BLAST_RADIUS + player.radius:
             hurt_player(state, player, enemy.damage)
-        state.explosions.append(Explosion(enemy.position.copy(), cfg.EXAM_BLAST_FLASH))
+        state.explosions.append(Explosion(enemy.position.copy(), cfg.DEADLINE_BLAST_FLASH))
         return True
 
-    approach = max(0.0, distance - cfg.EXAM_TRIGGER_DISTANCE)
+    approach = max(0.0, distance - cfg.DEADLINE_TRIGGER_DISTANCE)
     travel = enemy.stats.speed * dt
     move_enemy(enemy, direction * min(travel, approach))
     if travel >= approach:
         enemy.phase = EnemyPhase.WARNING
-        enemy.timer = cfg.EXAM_FUSE
+        enemy.timer = cfg.DEADLINE_FUSE
     return False
 
 
@@ -392,16 +442,16 @@ def step_computer(
         enemy.timer = cfg.COMPUTER_FIRE_INTERVAL * enemy.attack_interval_scale
 
 
-def step_deadline(
+def step_exam(
     state: CombatState, enemy: Enemy, player: Player, direction: Vector2, distance: float, dt: float
 ) -> None:
     if enemy.phase == EnemyPhase.IDLE:
-        if distance <= cfg.DEADLINE_TRIGGER_DISTANCE:
+        if distance <= cfg.EXAM_TRIGGER_DISTANCE:
             enemy.phase = EnemyPhase.WARNING
-            enemy.timer = cfg.DEADLINE_WARNING_TIME
+            enemy.timer = cfg.EXAM_WARNING_TIME
             enemy.dash_direction = direction
         else:
-            travel = min(cfg.DEADLINE_APPROACH_SPEED * dt, distance - cfg.DEADLINE_TRIGGER_DISTANCE)
+            travel = min(cfg.EXAM_APPROACH_SPEED * dt, distance - cfg.EXAM_TRIGGER_DISTANCE)
             move_enemy(enemy, direction * travel)
         return
 
@@ -412,10 +462,10 @@ def step_deadline(
     if enemy.timer <= 0:
         if enemy.phase == EnemyPhase.WARNING:
             enemy.phase = EnemyPhase.DASHING
-            enemy.timer = cfg.DEADLINE_DASH_TIME
+            enemy.timer = cfg.EXAM_DASH_TIME
         elif enemy.phase == EnemyPhase.DASHING:
             enemy.phase = EnemyPhase.RECOVERING
-            enemy.timer = cfg.DEADLINE_RECOVERY_TIME * enemy.attack_interval_scale
+            enemy.timer = cfg.EXAM_RECOVERY_TIME * enemy.attack_interval_scale
         else:
             enemy.phase = EnemyPhase.IDLE
 
@@ -487,13 +537,14 @@ def step_tu3(state: CombatState, boss: Boss, player: Player, direction: Vector2,
 
 def begin_pixel_scan(player: Player, damage: float) -> PixelScan:
     size = cfg.TU3_PIXEL_SIZE
-    left = max(0, min(cfg.ARENA_WIDTH - 3 * size, round(player.position.x - 1.5 * size)))
+    left = max(cfg.PLAYFIELD_LEFT, min(cfg.PLAYFIELD_RIGHT - 3 * size, round(player.position.x - 1.5 * size)))
     top = round(player.position.y - size / 2)
-    if player.position.y < cfg.ARENA_HEIGHT / 2:
-        first = max(0, top)
+    center_y = (cfg.PLAYFIELD_TOP + cfg.PLAYFIELD_BOTTOM) / 2
+    if player.position.y < center_y:
+        first = max(cfg.PLAYFIELD_TOP, top)
         second = first + size
     else:
-        first = min(cfg.ARENA_HEIGHT - size, top)
+        first = min(cfg.PLAYFIELD_BOTTOM - size, top)
         second = first - size
     # Se barre una fila a la vez. Incluso junto a un borde queda libre el lado hacia el centro.
     rows = tuple(tuple(Rect(left + index * size, row, size, size) for index in range(3))
@@ -558,7 +609,8 @@ def step_tu1(
             head = boss.position + across * (lane * cfg.TU1_BUS_LANE_SPACING)
             train = (head, head - direction * cfg.TU1_BUS_BIT_SPACING) if lane != 0 else (head,)
             for bit in train:
-                if 0 <= bit.x <= cfg.ARENA_WIDTH and 0 <= bit.y <= cfg.ARENA_HEIGHT:
+                if (cfg.PLAYFIELD_LEFT <= bit.x <= cfg.PLAYFIELD_RIGHT
+                        and cfg.PLAYFIELD_TOP <= bit.y <= cfg.PLAYFIELD_BOTTOM):
                     fire_boss_shot(state, boss, direction, cfg.TU1_SHOT_SPEED, origin=bit)
         boss.shot_timer = cfg.TU1_FIRE_INTERVAL
 
@@ -701,12 +753,12 @@ def spawn_position(player: Player, pending: list[SpawnWarning], bosses: list[Vec
                    anchor: Vector2 | None, rng: Random) -> Vector2 | None:
     for _ in range(cfg.SPAWN_POSITION_ATTEMPTS):
         if anchor is None:
-            position = Vector2(rng.uniform(radius, cfg.ARENA_WIDTH - radius),
-                               rng.uniform(radius, cfg.ARENA_HEIGHT - radius))
+            position = Vector2(rng.uniform(cfg.PLAYFIELD_LEFT + radius, cfg.PLAYFIELD_RIGHT - radius),
+                               rng.uniform(cfg.PLAYFIELD_TOP + radius, cfg.PLAYFIELD_BOTTOM - radius))
         else:
             position = anchor + Vector2(rng.uniform(0, cfg.SPAWN_GROUP_RADIUS), 0).rotate(rng.uniform(0, 360))
-            if not (radius <= position.x <= cfg.ARENA_WIDTH - radius and
-                    radius <= position.y <= cfg.ARENA_HEIGHT - radius):
+            if not (cfg.PLAYFIELD_LEFT + radius <= position.x <= cfg.PLAYFIELD_RIGHT - radius and
+                    cfg.PLAYFIELD_TOP + radius <= position.y <= cfg.PLAYFIELD_BOTTOM - radius):
                 continue
         if (player.position.distance_squared_to(position) >= cfg.SPAWN_MIN_DISTANCE**2 and
                 all(boss.distance_squared_to(position) >= cfg.SPAWN_BOSS_CLEARANCE**2 for boss in bosses) and

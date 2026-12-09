@@ -10,7 +10,8 @@ from game.entities import Boss, Player, Projectile, RGBChannel
 
 class FinalPattern(Enum):
     NETWORK = "Red neuronal"
-    RGB = "Tormenta RGB"
+    RGB = "Láser RGB"
+    DIFFUSION = "Difusión"
     GRID = "Umbralización"
 
 
@@ -26,7 +27,11 @@ class NetworkVariant(Enum):
     LARGE = "Grande"
 
 
-ATTACKS = tuple(FinalPattern)
+PARTIAL = (FinalPattern.RGB, FinalPattern.GRID)
+FINAL = (FinalPattern.NETWORK, FinalPattern.DIFFUSION)
+CLAW_MARKS = ((-45, -25, 20), (-16, -51, 22), (18, -52, 21), (48, -29, 18), (0, 16, 41))
+DIFFUSION_WARNING = 1.6
+LASER_WIDTH = 10
 CHANNELS = tuple(RGBChannel)
 NETWORK_VARIANTS = tuple(NetworkVariant)
 NetworkSegment = tuple[Vector2, Vector2]
@@ -42,13 +47,12 @@ class NetworkBatch:
 
 @dataclass
 class FinalAttack:
-    pattern: FinalPattern = FinalPattern.NETWORK
+    pattern: FinalPattern = FinalPattern.RGB
     phase: AttackPhase = AttackPhase.REST
     remaining: float = cfg.FINAL_OPENING_REST
     safe_cells: frozenset[tuple[int, int]] = frozenset()
     angle: float = 0.0
-    volley: int = 0
-    shot_timer: float = 0.0
+    claw_center: tuple[float, float] = (0, 0)
     network_variant: NetworkVariant = NetworkVariant.MEDIUM
     networks: tuple[NetworkColumns, ...] = ()
     network_segments: tuple[NetworkSegment, ...] = ()
@@ -57,6 +61,7 @@ class FinalAttack:
     network_batch: NetworkBatch | None = None
     network_fade: float = 0.0
     enraged: bool = False
+    announcing_final: bool = False
 
     @property
     def nodes(self) -> tuple[Vector2, ...]:
@@ -87,19 +92,20 @@ def step_final_attack(
     attack: FinalAttack, boss: Boss, player: Player, projectiles: list[Projectile], dt: float, rng: Random,
 ) -> bool:
     """Avanza el patrón y devuelve si el jugador toca un peligro persistente."""
-    if not attack.enraged and boss.hp <= boss.max_hp * cfg.FINAL_ENRAGE_HP_FRACTION:
+    if (attack.phase == AttackPhase.REST and not attack.enraged
+            and boss.hp <= boss.max_hp * cfg.FINAL_ENRAGE_HP_FRACTION):
         attack.enraged = True
-        if attack.phase == AttackPhase.REST:
-            attack.remaining = min(attack.remaining, cfg.FINAL_ENRAGED_REST)
-        elif attack.phase == AttackPhase.ACTIVE and attack.pattern == FinalPattern.RGB:
-            interval_reduction = cfg.FINAL_RGB_VOLLEY_INTERVAL - cfg.FINAL_ENRAGED_RGB_VOLLEY_INTERVAL
-            attack.shot_timer = max(0.0, attack.shot_timer - interval_reduction)
+        attack.announcing_final = True
+        attack.pattern = FinalPattern.NETWORK
+        attack.remaining = 1.1
 
     attack.remaining -= dt
     attack.network_fade = max(0.0, attack.network_fade - dt)
     if attack.phase == AttackPhase.REST:
         if attack.remaining <= 1e-9:
             begin_warning(attack, player, rng)
+            if attack.pattern == FinalPattern.RGB:
+                attack.angle = (player.position - boss.position).as_polar()[1]
         return False
     if attack.phase == AttackPhase.WARNING:
         if attack.remaining <= 1e-9:
@@ -108,6 +114,7 @@ def step_final_attack(
                 FinalPattern.NETWORK: cfg.FINAL_NETWORK_DURATION,
                 FinalPattern.RGB: cfg.FINAL_RGB_DURATION,
                 FinalPattern.GRID: cfg.FINAL_GRID_DURATION,
+                FinalPattern.DIFFUSION: 0.55,
             }[attack.pattern]
         return False
 
@@ -120,7 +127,8 @@ def step_final_attack(
                 warn_network_stage(attack, player)
                 return False
             attack.network_fade = cfg.FINAL_NETWORK_FADE
-        attack.pattern = ATTACKS[(ATTACKS.index(attack.pattern) + 1) % len(ATTACKS)]
+        cycle = FINAL if attack.pattern in FINAL else PARTIAL
+        attack.pattern = cycle[1 - cycle.index(attack.pattern)]
         attack.phase = AttackPhase.REST
         attack.remaining = cfg.FINAL_ENRAGED_REST if attack.enraged else cfg.FINAL_REST
         return False
@@ -132,16 +140,30 @@ def step_final_attack(
     if attack.pattern == FinalPattern.GRID:
         return any(cell not in attack.safe_cells and touches_cell(player, grid_cell(cell)) for cell in grid_cells())
 
-    attack.shot_timer -= dt
-    if attack.shot_timer <= 1e-9:
-        fire_rgb_volley(attack, boss, projectiles)
-        interval = cfg.FINAL_ENRAGED_RGB_VOLLEY_INTERVAL if attack.enraged else cfg.FINAL_RGB_VOLLEY_INTERVAL
-        attack.shot_timer = max(0.0, attack.shot_timer + interval)
-    return False
+    if attack.pattern == FinalPattern.DIFFUSION:
+        return any(player.position.distance_squared_to(center) <= (radius + player.radius)**2
+                   for center, radius in claw_marks(attack))
+    return any(distance_to_segment_squared(player.position, start, end) <= (player.radius + LASER_WIDTH / 2)**2
+               for start, end in laser_segments(attack, boss))
+
+
+def claw_marks(attack: FinalAttack):
+    x, y = attack.claw_center
+    return [((x + dx, y + dy), radius) for dx, dy, radius in CLAW_MARKS]
+
+
+def laser_segments(attack: FinalAttack, boss: Boss):
+    progress = 0 if attack.phase == AttackPhase.WARNING else 1 - attack.remaining / cfg.FINAL_RGB_DURATION
+    segments = []
+    for offset in (-32, 0, 32):
+        direction = Vector2(1, 0).rotate(attack.angle + offset + 35 * progress)
+        segments.append((boss.position + direction * 80, boss.position + direction * 580))
+    return segments
 
 
 def begin_warning(attack: FinalAttack, player: Player, rng: Random) -> None:
     attack.phase = AttackPhase.WARNING
+    attack.announcing_final = False
     if attack.pattern == FinalPattern.NETWORK:
         # El diseño del diagrama no altera las tiradas posteriores de combate.
         layout_rng = Random(rng.random())
@@ -158,9 +180,9 @@ def begin_warning(attack: FinalAttack, player: Player, rng: Random) -> None:
         warn_network_stage(attack, player)
     elif attack.pattern == FinalPattern.RGB:
         attack.remaining = cfg.FINAL_RGB_WARNING
-        attack.angle = rng.uniform(0, 360)
-        attack.volley = 0
-        attack.shot_timer = 0.0
+    elif attack.pattern == FinalPattern.DIFFUSION:
+        attack.remaining = DIFFUSION_WARNING
+        attack.claw_center = tuple(player.position)
     else:
         attack.remaining = cfg.FINAL_GRID_WARNING
         attack.safe_cells = choose_safe_cells(player, rng)
@@ -199,7 +221,12 @@ def reachable_network_clearance(player: Player, segments: tuple[NetworkSegment, 
     clearance = player.radius + cfg.FINAL_NETWORK_BEAM_RADIUS + 10
     travel = player.speed * warning * 0.70
     margin = player.radius
-    arena = Rect(margin, margin, cfg.ARENA_WIDTH - 2 * margin, cfg.ARENA_HEIGHT - 2 * margin)
+    arena = Rect(
+        cfg.PLAYFIELD_LEFT + margin,
+        cfg.PLAYFIELD_TOP + margin,
+        cfg.PLAYFIELD_WIDTH - 2 * margin,
+        cfg.PLAYFIELD_HEIGHT - 2 * margin,
+    )
     options = [player.position]
     options.extend(nearest_point(player.position + Vector2(travel, 0).rotate(index * 22.5), arena)
                    for index in range(16))
@@ -211,17 +238,19 @@ def reachable_network_clearance(player: Player, segments: tuple[NetworkSegment, 
 def build_network(player: Player, rng: Random) -> tuple[NetworkVariant, tuple[NetworkColumns, ...]]:
     variant = rng.choice(NETWORK_VARIANTS)
     if variant == NetworkVariant.DOUBLE:
-        upper, lower = cfg.ARENA_HEIGHT * 0.38, cfg.ARENA_HEIGHT * 0.72
-        left_y, right_y = (upper, lower) if player.position.y < cfg.ARENA_HEIGHT / 2 else (lower, upper)
+        upper = cfg.PLAYFIELD_TOP + cfg.PLAYFIELD_HEIGHT * 0.30
+        lower = cfg.PLAYFIELD_TOP + cfg.PLAYFIELD_HEIGHT * 0.70
+        center_y = (cfg.PLAYFIELD_TOP + cfg.PLAYFIELD_BOTTOM) / 2
+        left_y, right_y = (upper, lower) if player.position.y < center_y else (lower, upper)
         size = cfg.FINAL_NETWORK_SMALL_SIZE
-        networks = (network_columns(Vector2(cfg.ARENA_WIDTH * 0.25, left_y), size),
-                    network_columns(Vector2(cfg.ARENA_WIDTH * 0.75, right_y), size))
+        networks = (network_columns(Vector2(cfg.PLAYFIELD_LEFT + cfg.PLAYFIELD_WIDTH * 0.25, left_y), size),
+                    network_columns(Vector2(cfg.PLAYFIELD_LEFT + cfg.PLAYFIELD_WIDTH * 0.75, right_y), size))
         return variant, networks
     large = variant == NetworkVariant.LARGE
     size = cfg.FINAL_NETWORK_LARGE_SIZE if large else cfg.FINAL_NETWORK_MEDIUM_SIZE
     width, height = size
-    # La franja superior aloja el HUD y no oculta el primer tramo del aviso.
-    playfield = Rect(45, 155, cfg.ARENA_WIDTH - 90, cfg.ARENA_HEIGHT - 197)
+    # El diagrama vive dentro del área jugable interior sin superponerse al mobiliario ni al HUD.
+    playfield = Rect(cfg.PLAYFIELD_LEFT, cfg.PLAYFIELD_TOP, cfg.PLAYFIELD_WIDTH, cfg.PLAYFIELD_HEIGHT)
     center_bounds = playfield.inflate(-width, -height)
     point = player.position + Vector2(rng.uniform(-70, 70), rng.uniform(-40, 40))
     return variant, (network_columns(nearest_point(point, center_bounds), size, large),)
@@ -236,20 +265,6 @@ def distance_to_segment_squared(point: Vector2, start: Vector2, end: Vector2) ->
     return point.distance_squared_to(start + t * line)
 
 
-def fire_rgb_volley(attack: FinalAttack, boss: Boss, projectiles: list[Projectile]) -> None:
-    radial = attack.volley % 3 == 0
-    count = cfg.FINAL_RGB_RAYS if radial else cfg.FINAL_RGB_SPIRAL_ARMS
-    rotation = attack.angle + attack.volley * cfg.FINAL_RGB_SPIRAL_STEP
-    for index in range(count):
-        direction = Vector2(1, 0).rotate(rotation + index * 360 / count)
-        projectiles.append(Projectile(
-            boss.position.copy(), direction * cfg.FINAL_RGB_SHOT_SPEED, boss.stats.damage,
-            cfg.FINAL_RGB_SHOT_RADIUS, cfg.BOSS_SHOT_RANGE, hostile=True,
-            rgb=CHANNELS[(index + attack.volley) % len(CHANNELS)],
-        ))
-    attack.volley += 1
-
-
 def clear_rgb_projectiles(projectiles: list[Projectile]) -> None:
     projectiles[:] = [shot for shot in projectiles if shot.rgb is None]
 
@@ -260,10 +275,10 @@ def grid_cells() -> list[tuple[int, int]]:
 
 def grid_cell(cell: tuple[int, int]) -> Rect:
     col, row = cell
-    x1 = col * cfg.ARENA_WIDTH // cfg.FINAL_GRID_COLUMNS
-    x2 = (col + 1) * cfg.ARENA_WIDTH // cfg.FINAL_GRID_COLUMNS
-    y1 = row * cfg.ARENA_HEIGHT // cfg.FINAL_GRID_ROWS
-    y2 = (row + 1) * cfg.ARENA_HEIGHT // cfg.FINAL_GRID_ROWS
+    x1 = cfg.PLAYFIELD_LEFT + col * cfg.PLAYFIELD_WIDTH // cfg.FINAL_GRID_COLUMNS
+    x2 = cfg.PLAYFIELD_LEFT + (col + 1) * cfg.PLAYFIELD_WIDTH // cfg.FINAL_GRID_COLUMNS
+    y1 = cfg.PLAYFIELD_TOP + row * cfg.PLAYFIELD_HEIGHT // cfg.FINAL_GRID_ROWS
+    y2 = cfg.PLAYFIELD_TOP + (row + 1) * cfg.PLAYFIELD_HEIGHT // cfg.FINAL_GRID_ROWS
     return Rect(x1, y1, x2 - x1, y2 - y1)
 
 

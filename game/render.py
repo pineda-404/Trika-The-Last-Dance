@@ -10,7 +10,7 @@ from game.config import ARENA_HEIGHT, ARENA_SIZE, ARENA_WIDTH, BossKind, EnemyKi
 from game.entities import ArmorPiece, Boss, Enemy, EnemyPhase, FeedbackKind, FloatingNumber, Player, Projectile
 from game.entities import RGBChannel, SpawnWarning
 from game.final_boss import CHANNELS, AttackPhase, FinalAttack, FinalPattern
-from game.final_boss import grid_cell, grid_cells
+from game.final_boss import DIFFUSION_WARNING, LASER_WIDTH, claw_marks, grid_cell, grid_cells, laser_segments
 from game.progression import ProgressionState, TokenBrand, Upgrade
 from game.world import Outcome, World
 
@@ -133,7 +133,7 @@ def draw_world(screen: pygame.Surface, background: pygame.Surface, world: World)
     for zone in combat.damage_zones:
         draw_damage_zone(screen, zone.position, zone.radius, zone.warning_remaining, zone.active_remaining)
     for explosion in combat.explosions:
-        draw_exam_burst(screen, explosion.position, explosion.remaining)
+        draw_deadline_burst(screen, explosion.position, explosion.remaining)
     for enemy in combat.enemies:
         draw_enemy_warning(screen, enemy)
         if enemy.kind == BossKind.TU2 and enemy.phase == EnemyPhase.DASHING:
@@ -179,6 +179,16 @@ def draw_world(screen: pygame.Surface, background: pygame.Surface, world: World)
     if outcome is None:
         for warning in combat.cancelled_warnings:
             draw_cancelled_warning(screen, warning)
+    if combat.mouse is not None:
+        tip = combat.mouse.position
+        hand = world.player.position
+        pygame.draw.line(screen, (30, 29, 44), hand, tip, 6)
+        pygame.draw.line(screen, (224, 192, 137), hand, tip, 3)
+        body = pygame.Rect(0, 0, 16, 21)
+        body.center = tip
+        pygame.draw.rect(screen, (44, 48, 65), body, border_radius=7)
+        pygame.draw.rect(screen, (239, 210, 149), body, 2, border_radius=7)
+        pygame.draw.line(screen, (113, 229, 221), tip - Vector2(0, 6), tip - Vector2(0, 1), 3)
     for shot in combat.projectiles:
         draw_projectile(screen, shot)
     damaged = [enemy for enemy in combat.enemies if not isinstance(enemy, Boss)
@@ -197,14 +207,13 @@ def draw_world(screen: pygame.Surface, background: pygame.Surface, world: World)
         draw_number(screen, number)
     if world.final_burst_position is not None:
         draw_final_burst(screen, world.final_burst_position, world.final_burst_remaining)
-    draw_player_status(screen, world.player, world.progression)
     draw_centered_text(screen, BACKGROUNDS[world.phase][1], 27, (236, 234, 225), (640, 23))
     if final_boss is not None and combat.final_attack is not None:
         draw_final_health(screen, final_boss, combat.final_attack)
     if world.reward_remaining > 0 and world.last_reward is not None:
         draw_reward(screen, world.last_reward, world.player.tiger_form)
     if outcome is None:
-        draw_local_health(screen, world.player)
+        draw_player_bars(screen, world.player, world.progression)
     if world.victory_banner_visible:
         screen.blit(modal_shade(), (0, 0))
         draw_centered_text(screen, "APROBADO", 62, (247, 226, 164), (640, 328))
@@ -553,11 +562,26 @@ def draw_final_pattern(screen: pygame.Surface, boss: Boss, attack: FinalAttack) 
     warning = attack.phase == AttackPhase.WARNING
     if attack.pattern == FinalPattern.NETWORK:
         draw_neural_network(screen, attack)
-    elif attack.pattern == FinalPattern.RGB and warning:
-        for index in range(cfg.FINAL_RGB_RAYS):
-            direction = Vector2(1, 0).rotate(attack.angle + index * 360 / cfg.FINAL_RGB_RAYS)
-            color = RGB_COLORS[CHANNELS[index % len(CHANNELS)]]
-            draw_dashed_line(screen, color, boss.position + direction * 39, boss.position + direction * 143)
+    elif attack.pattern == FinalPattern.RGB:
+        for channel, (start, end) in zip(CHANNELS, laser_segments(attack, boss)):
+            color = RGB_COLORS[channel]
+            if warning:
+                draw_dashed_line(screen, color, start, end)
+            else:
+                pygame.draw.line(screen, color, start, end, LASER_WIDTH)
+                pygame.draw.line(screen, (255, 245, 224), start, end, 2)
+    elif attack.pattern == FinalPattern.DIFFUSION:
+        progress = 1 - attack.remaining / DIFFUSION_WARNING if warning else 1
+        for center, radius in claw_marks(attack):
+            if warning:
+                # Dispersión determinista que converge sobre la huella anunciada.
+                for i in range(32):
+                    offset = Vector2(radius * ((i * 13 % 31) / 31)**0.5 + 35 * (1 - progress), 0)
+                    spot = Vector2(center) + offset.rotate(i * 137.5)
+                    pygame.draw.circle(screen, (250, 186, 86), spot, 2)
+            if progress >= 0.55:
+                pygame.draw.circle(screen, (255, 186, 77) if warning else (255, 104, 59),
+                                   center, radius, 2 if warning else 0)
     elif attack.pattern == FinalPattern.GRID:
         for cell in grid_cells():
             rect = grid_cell(cell)
@@ -622,26 +646,26 @@ def threshold_tile(size: tuple[int, int], safe: bool, warning: bool) -> pygame.S
 def draw_enemy_warning(screen: pygame.Surface, enemy: Enemy) -> None:
     if enemy.phase != EnemyPhase.WARNING:
         return
-    if enemy.kind == EnemyKind.EXAM:
+    if enemy.kind == EnemyKind.DEADLINE:
         center = enemy.position
-        progress = 1 - max(0.0, enemy.timer) / cfg.EXAM_FUSE
+        progress = 1 - max(0.0, enemy.timer) / cfg.DEADLINE_FUSE
         glow = radial_glow(52, (255, 136, 68), 125 if int(progress * 8) % 2 else 195)
         screen.blit(glow, glow.get_rect(center=center))
-        pygame.draw.circle(screen, (255, 172, 101), center, cfg.EXAM_BLAST_RADIUS, 3)
-        radius = round(21 + progress * (cfg.EXAM_BLAST_RADIUS - 21))
+        pygame.draw.circle(screen, (255, 172, 101), center, cfg.DEADLINE_BLAST_RADIUS, 3)
+        radius = round(21 + progress * (cfg.DEADLINE_BLAST_RADIUS - 21))
         pygame.draw.circle(screen, (255, 202, 133), center, radius, 2)
-    elif enemy.kind in (EnemyKind.DEADLINE, BossKind.TU2):
+    elif enemy.kind in (EnemyKind.EXAM, BossKind.TU2):
         if isinstance(enemy, Boss):
             duration = cfg.TU2_BRANCH_TIME if enemy.dash_leg == 2 else cfg.TU2_DASH_TIME
             distance = cfg.TU2_DASH_SPEED * duration
         else:
-            distance = enemy.stats.speed * cfg.DEADLINE_DASH_TIME
+            distance = enemy.stats.speed * cfg.EXAM_DASH_TIME
         draw_dash_warning(screen, enemy, distance)
 
 
-def draw_exam_burst(screen: pygame.Surface, center: Vector2, remaining: float) -> None:
-    progress = 1 - remaining / cfg.EXAM_BLAST_FLASH
-    radius = cfg.EXAM_BLAST_RADIUS
+def draw_deadline_burst(screen: pygame.Surface, center: Vector2, remaining: float) -> None:
+    progress = 1 - remaining / cfg.DEADLINE_BLAST_FLASH
+    radius = cfg.DEADLINE_BLAST_RADIUS
     pygame.draw.circle(screen, (255, 217, 152), center, radius, 5)
     pygame.draw.circle(screen, (255, 157, 83), center, round(radius * (0.35 + 0.65 * progress)), 3)
     for index in range(9):
@@ -816,7 +840,9 @@ def draw_final_health(screen: pygame.Surface, boss: Boss, attack: FinalAttack) -
     else:
         caption = attack.pattern.value
     if attack.enraged:
-        caption = f"FURIA · {caption}"
+        caption = ("Ahora viene el final" if attack.announcing_final else f"Final · {caption}")
+    else:
+        caption = f"Parcial · {caption}"
     draw_centered_text(screen, caption, 20, (232, 223, 217), (640, 84))
 
 
@@ -896,23 +922,17 @@ def draw_meter(screen: pygame.Surface, rect: pygame.Rect, ratio: float, color: t
     pygame.draw.rect(screen, color, fill, border_radius=2)
 
 
-def draw_local_health(screen: pygame.Surface, player: Player) -> None:
-    center_x = max(55, min(ARENA_WIDTH - 55, round(player.position.x)))
-    panel = pygame.Rect(0, 0, 82, 25)
-    panel.midtop = center_x, round(player.position.y + player.radius + 7)
-    god_active = player.god_remaining > 0
-    if panel.bottom + (31 if god_active else 4) > ARENA_HEIGHT:
-        panel.midbottom = center_x, round(player.position.y - player.radius - 8)
-        timer_y = panel.top - 16
-    else:
-        timer_y = panel.bottom + 15
+def draw_player_bars(screen: pygame.Surface, player: Player, state: ProgressionState) -> None:
+    panel = pygame.Rect(13, 13, 272, 54)
+    center_x, timer_y = panel.centerx, panel.bottom + 15
     pygame.draw.rect(screen, (22, 28, 39), panel, border_radius=5)
+    draw_centered_text(screen, "Vida", 19, (240, 247, 250), (42, panel.y + 13))
     ratio = player.hp / player.max_hp
     color = (112, 235, 169) if ratio > 0.35 else (255, 132, 127)
-    draw_meter(screen, pygame.Rect(panel.x + 5, panel.bottom - 8, panel.width - 10, 5), ratio, color)
-    draw_centered_text(screen, f"{ceil(player.hp)}/{ceil(player.max_hp)} HP", 17, (240, 247, 250),
-                       (center_x, panel.y + 9))
-    if god_active:
+    draw_meter(screen, pygame.Rect(68, panel.y + 9, 205, 9), ratio, color)
+    draw_centered_text(screen, "Nivel", 19, (240, 247, 250), (42, panel.y + 39))
+    draw_meter(screen, pygame.Rect(68, panel.y + 35, 205, 9), state.xp / state.xp_needed, (123, 200, 255))
+    if player.god_remaining > 0:
         remaining = f"{ceil(player.god_remaining * 10) / 10:.1f}".replace(".", ",")
         text = text_sprite(f"MODO GOD · {remaining} s", 19, (255, 239, 193))
         label = text.get_rect(center=(center_x, timer_y))
@@ -925,27 +945,28 @@ def draw_local_health(screen: pygame.Surface, player: Player) -> None:
         draw_meter(screen, meter, player.god_remaining / cfg.GOD_DURATION, color)
 
 
-def draw_player_status(screen: pygame.Surface, player: Player, state: ProgressionState) -> None:
-    panel = pygame.Rect(13, 13, 272, 110)
-    bright = (233, 242, 250)
-    pygame.draw.rect(screen, (27, 35, 48), panel, border_radius=9)
-    pygame.draw.rect(screen, (105, 126, 145), panel, 1, border_radius=9)
-    caption = text_sprite(f"Nivel {state.level}", 21, bright)
-    xp = f"{state.xp:g}".replace(".", ",")
-    value = text_sprite(f"{xp}/{state.xp_needed} XP", 20, bright)
-    screen.blit(caption, (24, 21))
-    screen.blit(value, value.get_rect(topright=(274, 21)))
-    draw_meter(screen, pygame.Rect(24, 39, 250, 9), state.xp / state.xp_needed, (123, 200, 255))
+def draw_pause_stats(screen: pygame.Surface, player: Player, state: ProgressionState) -> None:
+    panel = pygame.Rect(822, 191, 334, 338)
+    pygame.draw.rect(screen, (27, 35, 48), panel, border_radius=10)
+    pygame.draw.rect(screen, (105, 126, 145), panel, 1, border_radius=10)
+    draw_centered_text(screen, "Estadísticas", 34, (249, 227, 167), (panel.centerx, 222))
+    resistance = 1 - cfg.CHEST_DAMAGE_MULTIPLIER if ArmorPiece.CHEST in player.pieces else 0
+    rows = (
+        ("Nivel", f"{state.level}  ·  {state.xp:g}/{state.xp_needed} XP"),
+        ("Daño", f"+{player.primary_damage_multiplier - 1:.0%}"),
+        ("Cadencia", f"+{player.weapon_fire_rate_multiplier - 1:.0%}"),
+        ("Alcance", f"+{player.range_multiplier - 1:.0%}"),
+        ("Velocidad", f"{player.movement_speed:.0f} px/s"),
+        ("Resistencia", f"{resistance:.0%}"),
+        ("Proyectiles extra", str(player.extra_projectiles)),
+    )
+    for index, (label, value) in enumerate(rows):
+        y = 250 + index * 28
+        screen.blit(text_sprite(label, 23, (176, 204, 222)), (panel.left + 18, y))
+        number = text_sprite(value, 23, (240, 247, 250))
+        screen.blit(number, number.get_rect(topright=(panel.right - 18, y)))
+    draw_centered_text(screen, "Equipo", 24, (249, 227, 167), (panel.centerx, 460))
     draw_armor_status(screen, player)
-    damage = player.primary_damage_multiplier - 1
-    fire_rate = player.weapon_fire_rate_multiplier - 1
-    reach = player.range_multiplier - 1
-    line_a = f"Daño +{damage:.0%}  ·  Cadencia +{fire_rate:.0%}  ·  Alcance +{reach:.0%}"
-    resistance = f"{1 - cfg.CHEST_DAMAGE_MULTIPLIER:.0%}" if ArmorPiece.CHEST in player.pieces else "0%"
-    line_b = f"{round(player.movement_speed)} px/s  ·  Resiste {resistance}  ·  +{player.extra_projectiles} proy."
-    for index, line in enumerate((line_a, line_b)):
-        caption = text_sprite(line, 17, (176, 204, 222))
-        screen.blit(caption, (24, 86 + index * 16))
 
 
 PIECE_NAMES = {ArmorPiece.HELMET: "Casco de tigre", ArmorPiece.CHEST: "Pechera de tigre",
@@ -954,7 +975,7 @@ PIECE_NAMES = {ArmorPiece.HELMET: "Casco de tigre", ArmorPiece.CHEST: "Pechera d
 
 def draw_armor_status(screen: pygame.Surface, player: Player) -> None:
     for index, piece in enumerate(ArmorPiece):
-        slot = pygame.Rect(24 + index * 85, 55, 80, 23)
+        slot = pygame.Rect(840 + index * 100, 481, 94, 26)
         owned = piece in player.pieces
         gold = (246, 184, 82) if owned else (122, 130, 139)
         pygame.draw.rect(screen, (30, 34, 43), slot, border_radius=6)
@@ -1019,6 +1040,7 @@ def draw_clock(screen: pygame.Surface, time_remaining: float) -> None:
 
 
 UPGRADE_TEXT = {
+    Upgrade.WIRED_MOUSE: ("Mouse con cable", 0, ""),
     Upgrade.NOTES: ("Apuntes", cfg.UPGRADE_DAMAGE_INCREASE, "de daño"),
     Upgrade.NIGHT_COFFEE: ("Café de amanecida", cfg.UPGRADE_FIRE_RATE_INCREASE, "de cadencia"),
     Upgrade.QUESTION_BANK: ("Banco de exámenes", 0, ""),
@@ -1043,6 +1065,8 @@ def draw_upgrade_menu(screen: pygame.Surface, state: ProgressionState, player: P
         count = player.upgrade_counts.get(upgrade, 0)
         increase *= cfg.UPGRADE_DIMINISHING_FACTOR**count
         description = f"+{increase:.1%} {trait}".replace(".", ",")
+        if upgrade == Upgrade.WIRED_MOUSE:
+            description = ("Lanza y recoge el mouse", "Cable más largo", "Se ancla antes de volver")[count]
         if upgrade == Upgrade.QUESTION_BANK:
             description = "Lápiz +1 proyectil ligero" if count == 0 else "Lápiz y teclado +1 proyectil ligero"
         center_span = 314 * (len(state.upgrades) - 1) // 2
@@ -1064,3 +1088,20 @@ def draw_upgrade_menu(screen: pygame.Surface, state: ProgressionState, player: P
     pygame.draw.rect(screen, (68, 88, 104), timer, border_radius=3)
     timer.width = round(timer.width * state.choice_remaining / cfg.UPGRADE_CHOICE_TIME)
     pygame.draw.rect(screen, (156, 218, 220), timer, border_radius=3)
+
+MENU_BUTTONS = {
+    "Jugar": pygame.Rect(500, 347, 280, 56),
+    "Reanudar": pygame.Rect(500, 317, 280, 56),
+    "Volver al inicio": pygame.Rect(500, 389, 280, 56),
+}
+
+
+def draw_menu(screen: pygame.Surface, title: str, buttons: tuple[str, ...]) -> None:
+    screen.blit(modal_shade(), (0, 0))
+    draw_centered_text(screen, title, 58, (249, 227, 167), (640, 245))
+    for label in buttons:
+        rect = MENU_BUTTONS[label]
+        hover = rect.collidepoint(pygame.mouse.get_pos())
+        pygame.draw.rect(screen, (67, 106, 122) if hover else (43, 68, 84), rect, border_radius=9)
+        pygame.draw.rect(screen, (156, 218, 220), rect, width=2, border_radius=9)
+        draw_centered_text(screen, label, 32, (242, 245, 248), rect.center)

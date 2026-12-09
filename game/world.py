@@ -17,12 +17,12 @@ class Outcome(StrEnum):
     EXPELLED = "EXPULSADO"
 
 
-BOSS_ENTRANCES = ((230, 155), (1040, 155), (235, 565), (1045, 565))
+BOSS_ENTRANCES = ((230, 195), (1040, 195), (235, 565), (1045, 565))
 
 
 def clamp_player_position(position: Vector2, radius: int) -> None:
-    position.x = max(radius, min(position.x, ARENA_WIDTH - radius))
-    position.y = max(radius, min(position.y, ARENA_HEIGHT - radius))
+    position.x = max(cfg.PLAYFIELD_LEFT + radius, min(position.x, cfg.PLAYFIELD_RIGHT - radius))
+    position.y = max(cfg.PLAYFIELD_TOP + radius, min(position.y, cfg.PLAYFIELD_BOTTOM - radius))
 
 
 @dataclass
@@ -104,6 +104,8 @@ class World:
             movement = movement.normalize()
 
         start = player.position.copy() if boosted_time > 0 else None
+        if movement:
+            player.facing = movement.normalize()
         player.position += movement * displacement
         clamp_player_position(player.position, player.radius)
         god_activated = step_god_pickup(self.progression, player, COMBAT_TIME_LIMIT - self.time_remaining)
@@ -142,8 +144,8 @@ class World:
 
     def spawn_due_bosses(self) -> None:
         elapsed = COMBAT_TIME_LIMIT - self.time_remaining
-        for (kind, spawn_time), entrance in zip(cfg.BOSS_SCHEDULE.items(), BOSS_ENTRANCES, strict=True):
-            if elapsed + 1e-9 < spawn_time or kind in self.spawned_bosses:
+        for phase, ((kind, spawn_time), entrance) in enumerate(zip(cfg.BOSS_SCHEDULE.items(), BOSS_ENTRANCES, strict=True)):
+            if phase != self.phase or elapsed + 1e-9 < spawn_time or kind in self.spawned_bosses:
                 continue
             position = Vector2(entrance)
             if self.player.position.distance_squared_to(position) < cfg.SPAWN_MIN_DISTANCE**2:
