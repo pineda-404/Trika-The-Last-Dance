@@ -7,7 +7,7 @@ from pygame import Rect, Vector2
 from game import config as cfg
 from game.config import BossKind, EnemyKind, Upgrade, WeaponKind
 from game.entities import ArmorPiece, Boss, DamageZone, Enemy, EnemyDefeat, EnemyPhase, Explosion
-from game.entities import FeedbackKind, FloatingNumber, Player, Projectile, SpawnWarning
+from game.entities import FeedbackKind, FloatingNumber, MineGroup, Player, Projectile, SpawnWarning
 from game.final_boss import AttackPhase, FinalAttack, FinalPattern, clear_rgb_projectiles, distance_to_segment_squared
 from game.final_boss import step_final_attack, touches_cell
 
@@ -45,8 +45,9 @@ class CombatState:
     pencil_cooldown: float = 0.0
     hurt_cooldown: float = 0.0
     pencil_direction: Vector2 = field(default_factory=lambda: Vector2(1, 0))
-    keyboard_cooldown: float = 0.0
-    keyboard_direction: Vector2 = field(default_factory=lambda: Vector2(1, 0))
+    next_mine_at: float = 0.0
+    mines: list[MineGroup] = field(default_factory=list)
+    mine_flashes: list[Explosion] = field(default_factory=list)
     tiger_cooldown: float = 0.0
     boss_defeats: list[BossKind] = field(default_factory=list)
     tu2_defeat_position: Vector2 | None = None
@@ -78,6 +79,7 @@ def step_combat(state: CombatState, player: Player, dt: float, rng: Random) -> l
 
     # Un proyectil que alcanza al Examen armado aún puede interrumpir la explosión.
     step_mouse(state, player)
+    step_mines(state, player, dt)
     advance_projectiles(state, player, dt)
     advance_damage_zones(state, player, dt)
     defeats = []
@@ -137,7 +139,6 @@ def step_mouse(state: CombatState, player: Player) -> None:
             enemy.hp -= damage
             enemy.mouse_hit_until = state.elapsed + cfg.MOUSE_HIT_INTERVAL
             enemy.health_visible_until = state.elapsed + cfg.ENEMY_HEALTH_TIME
-            add_feedback(state, enemy.position, damage, FeedbackKind.ENEMY_DAMAGE)
 
 
 def step_weapons(state: CombatState, player: Player, dt: float) -> None:
@@ -146,14 +147,52 @@ def step_weapons(state: CombatState, player: Player, dt: float) -> None:
     state.pencil_cooldown, state.pencil_direction = step_weapon(
         state, player, targets, dt, WeaponKind.PENCIL, state.pencil_cooldown, state.pencil_direction
     )
-    if ArmorPiece.CHEST in player.pieces:
-        state.keyboard_cooldown, state.keyboard_direction = step_weapon(
-            state, player, targets, dt, WeaponKind.KEYBOARD, state.keyboard_cooldown, state.keyboard_direction
-        )
     if player.tiger_form:
         state.tiger_cooldown, _ = step_weapon(
             state, player, targets, dt, WeaponKind.TIGER, state.tiger_cooldown, state.pencil_direction
         )
+
+
+def step_mines(state: CombatState, player: Player, dt: float) -> None:
+    if ArmorPiece.CHEST not in player.pieces:
+        return
+    for flash in state.mine_flashes:
+        flash.remaining -= dt
+    state.mine_flashes = [flash for flash in state.mine_flashes if flash.remaining > 0]
+
+    now = state.elapsed
+    if now >= state.next_mine_at:
+        if len(state.mines) == cfg.MINE_LIMIT:
+            oldest = next((i for i, mine in enumerate(state.mines) if mine.triggered_at is None), None)
+            if oldest is not None:
+                state.mines.pop(oldest)
+        if len(state.mines) < cfg.MINE_LIMIT:
+            labels = ("Ctrl", "Alt", "Supr") if player.tiger_form else ("Supr",)
+            damage = cfg.MINE_DAMAGE * player.primary_damage_multiplier
+            state.mines.append(MineGroup(labels, [player.position.copy()], now, damage))
+            state.next_mine_at = now + cfg.MINE_INTERVAL
+
+    for mine in state.mines:
+        while len(mine.positions) < len(mine.labels) and now >= mine.planted_at + len(mine.positions) * cfg.MINE_DROP_STEP:
+            mine.positions.append(player.position.copy())
+        if mine.triggered_at is None:
+            if not any(enemy.hp > 0 and pos.distance_squared_to(enemy.position) <=
+                       (cfg.MINE_TRIGGER_RADIUS + enemy.stats.radius)**2
+                       for pos in mine.positions for enemy in state.enemies):
+                continue
+            mine.triggered_at = now
+        while mine.exploded < len(mine.positions):
+            index = mine.exploded
+            blast_at = mine.triggered_at + cfg.MINE_FUSE + index * cfg.MINE_CHAIN_STEP
+            if now < blast_at:
+                break
+            center = mine.positions[index]
+            for enemy in state.enemies:
+                if enemy.hp > 0 and center.distance_squared_to(enemy.position) <= (cfg.MINE_BLAST_RADIUS + enemy.stats.radius)**2:
+                    hit_enemy(state, enemy, mine.damage)
+            state.mine_flashes.append(Explosion(center.copy(), cfg.MINE_FLASH_TIME))
+            mine.exploded += 1
+    state.mines = [mine for mine in state.mines if mine.exploded < len(mine.labels)]
 
 
 def step_weapon(
@@ -166,12 +205,11 @@ def step_weapon(
     if not targets or targets[0][0] > reach**2:
         return cooldown, aim
 
-    rank = int(weapon == WeaponKind.KEYBOARD and len(targets) > 1 and targets[1][0] <= reach**2)
     final_target = None
     if weapon == WeaponKind.TIGER:
         final_target = next((enemy for distance, enemy in targets
                              if enemy.kind == BossKind.FINAL and distance <= reach**2), None)
-    target = final_target if final_target is not None else targets[rank][1]
+    target = final_target if final_target is not None else targets[0][1]
     offset = target.position - player.position
     if offset:
         aim = offset.normalize()
@@ -179,13 +217,12 @@ def step_weapon(
         return cooldown, aim
 
     bank = min(player.extra_projectiles, cfg.UPGRADE_LIMITS[Upgrade.QUESTION_BANK])
-    extras = bank if weapon == WeaponKind.PENCIL else int(weapon == WeaponKind.KEYBOARD and bank == 2)
-    extra_damage = cfg.KEYBOARD_EXTRA_PROJECTILE_DAMAGE if weapon == WeaponKind.KEYBOARD else cfg.EXTRA_PROJECTILE_DAMAGE
+    extras = bank if weapon == WeaponKind.PENCIL else 0
     for index in range(1 + extras):
         primary = index == extras // 2
         angle = 0 if primary else (index - extras / 2) * cfg.PENCIL_SPREAD_DEGREES
         direction = aim.rotate(angle)
-        damage_multiplier = player.primary_damage_multiplier if primary else player.damage_multiplier * extra_damage
+        damage_multiplier = player.primary_damage_multiplier if primary else player.damage_multiplier * cfg.EXTRA_PROJECTILE_DAMAGE
         state.projectiles.append(Projectile(
             position=player.position.copy(),
             velocity=direction * stats.speed,
@@ -205,20 +242,14 @@ def hurt_player(state: CombatState, player: Player, damage: float) -> None:
         damage = min(player.hp, damage)
         player.hp -= damage
         state.hurt_cooldown = cfg.PLAYER_HURT_COOLDOWN
-        add_feedback(state, player.position, damage, FeedbackKind.PLAYER_DAMAGE)
 
 
 def add_feedback(
-    state: CombatState, position: Vector2, amount: float, kind: FeedbackKind, target: Enemy | None = None,
+    state: CombatState, position: Vector2, amount: float, kind: FeedbackKind,
 ) -> None:
     if amount <= 0:
         return
-    if target is not None:
-        for number in reversed(state.feedback):
-            if number.target is target and number.remaining >= cfg.FEEDBACK_TIME - cfg.FEEDBACK_GROUP_WINDOW:
-                number.amount += amount
-                return
-    state.feedback.append(FloatingNumber(position.copy(), amount, kind, cfg.FEEDBACK_TIME, target))
+    state.feedback.append(FloatingNumber(position.copy(), amount, kind, cfg.FEEDBACK_TIME))
     if len(state.feedback) > cfg.FEEDBACK_LIMIT:
         state.feedback.pop(0)
 
@@ -254,12 +285,10 @@ def apply_god_contact(state: CombatState, player: Player, start: Vector2, end: V
         enemy.hp -= damage
         enemy.health_visible_until = contact_at + cfg.ENEMY_HEALTH_TIME
         enemy.god_hit_until = contact_at + cfg.GOD_CONTACT_INTERVAL
-        add_feedback(state, enemy.position, damage, FeedbackKind.ENEMY_DAMAGE, enemy)
 
 
 def advance_projectiles(state: CombatState, player: Player, dt: float) -> None:
     active = []
-    damage_numbers: dict[int, tuple[Enemy, float]] = {}
     for shot in state.projectiles:
         offset = shot.velocity * dt
         distance = offset.length()
@@ -295,13 +324,13 @@ def advance_projectiles(state: CombatState, player: Player, dt: float) -> None:
                 elif shot.can_pierce_basic and hit < second_impact:
                     following, second_impact = enemy, hit
             if target is not None:
-                record_projectile_hit(state, target, shot.damage, damage_numbers)
+                hit_enemy(state, target, shot.damage)
                 if not shot.can_pierce_basic or isinstance(target, Boss):
                     continue
                 shot.can_pierce_basic = False
                 shot.pierced_enemy = target
                 if following is not None:
-                    record_projectile_hit(state, following, shot.damage, damage_numbers)
+                    hit_enemy(state, following, shot.damage)
                     continue
 
         shot.position += offset
@@ -310,17 +339,11 @@ def advance_projectiles(state: CombatState, player: Player, dt: float) -> None:
                 and cfg.PLAYFIELD_TOP <= shot.position.y <= cfg.PLAYFIELD_BOTTOM):
             active.append(shot)
     state.projectiles = active
-    for target, damage in damage_numbers.values():
-        add_feedback(state, target.position, damage, FeedbackKind.ENEMY_DAMAGE, target)
 
 
-def record_projectile_hit(state: CombatState, target: Enemy, amount: float,
-                          numbers: dict[int, tuple[Enemy, float]]) -> None:
-    damage = min(target.hp, amount)
-    target.hp -= damage
+def hit_enemy(state: CombatState, target: Enemy, damage: float) -> None:
+    target.hp = max(0, target.hp - damage)
     target.health_visible_until = state.elapsed + cfg.ENEMY_HEALTH_TIME
-    _, previous = numbers.get(id(target), (target, 0.0))
-    numbers[id(target)] = (target, previous + damage)
 
 
 def move_enemy(enemy: Enemy, offset: Vector2) -> None:

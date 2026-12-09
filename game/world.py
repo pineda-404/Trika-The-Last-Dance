@@ -155,7 +155,7 @@ class World:
         if player.hp <= 0:
             return defeats
 
-        hp_before, xp_before = player.hp, self.progression.xp_collected
+        hp_before = player.hp
         for boss in self.combat.boss_defeats:
             if boss == BossKind.FINAL:
                 self.final_defeated = True
@@ -172,7 +172,6 @@ class World:
 
         step_progression(self.progression, player, defeats, dt, self.progression_rng)
         add_feedback(self.combat, player.position, player.hp - hp_before, FeedbackKind.HEAL)
-        add_feedback(self.combat, player.position, self.progression.xp_collected - xp_before, FeedbackKind.XP)
         return defeats
 
     def spawn_due_bosses(self) -> None:
@@ -184,5 +183,5 @@ class World:
             if self.player.position.distance_squared_to(position) < cfg.SPAWN_MIN_DISTANCE**2:
                 position = Vector2(max(BOSS_ENTRANCES, key=self.player.position.distance_squared_to))
             timer = cfg.TU1_BEAM_FIRST_DELAY if kind == BossKind.TU1 else cfg.BOSS_WARMUP + 0.6
-            self.combat.enemies.append(Boss(kind, position, timer=timer))
+            self.combat.enemies.append(Boss(kind, position, timer=timer, spawned_at=self.combat.elapsed))
             self.spawned_bosses.add(kind)

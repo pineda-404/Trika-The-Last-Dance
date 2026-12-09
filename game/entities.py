@@ -126,6 +126,7 @@ class Boss(Enemy):
     shot_timer: float = BOSS_WARMUP
     next_attack_is_zone: bool = False
     dash_leg: int = 1
+    spawned_at: float = 0.0
 
 
 class RGBChannel(Enum):
@@ -147,6 +148,16 @@ class Projectile:
     source: EnemyKind | BossKind | None = None
     can_pierce_basic: bool = False
     pierced_enemy: Enemy | None = None
+
+
+@dataclass
+class MineGroup:
+    labels: tuple[str, ...]
+    positions: list[Vector2]
+    planted_at: float
+    damage: float
+    triggered_at: float | None = None
+    exploded: int = 0
 
 
 @dataclass
@@ -172,10 +183,7 @@ class Explosion:
 
 
 class FeedbackKind(Enum):
-    ENEMY_DAMAGE = auto()
-    PLAYER_DAMAGE = auto()
     HEAL = auto()
-    XP = auto()
 
 
 @dataclass
@@ -184,4 +192,3 @@ class FloatingNumber:
     amount: float
     kind: FeedbackKind
     remaining: float
-    target: Enemy | None = None

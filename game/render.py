@@ -8,7 +8,7 @@ from pygame import Vector2
 from game import config as cfg
 from game.combat import mouse_positions
 from game.config import ARENA_HEIGHT, ARENA_SIZE, ARENA_WIDTH, BossKind, EnemyKind, WeaponKind
-from game.entities import ArmorPiece, Boss, Enemy, EnemyPhase, FeedbackKind, FloatingNumber, Player, Projectile
+from game.entities import ArmorPiece, Boss, Enemy, EnemyPhase, FeedbackKind, FloatingNumber, MineGroup, Player, Projectile
 from game.entities import RGBChannel, SpawnWarning
 from game.final_boss import CHANNELS, AttackPhase, FinalAttack, FinalPattern
 from game.final_boss import DIFFUSION_WARNING, LASER_WIDTH, claw_marks, grid_cell, grid_cells, laser_segments
@@ -131,6 +131,12 @@ def draw_world(screen: pygame.Surface, background: pygame.Surface, world: World)
         scan = combat.pixel_scan
         duration = cfg.TU3_PIXEL_WARNING if scan.row == 0 else cfg.TU3_PIXEL_STEP_WARNING
         draw_pixel_scan(screen, scan.rows, scan.row, scan.warning_remaining, duration)
+    for mine in combat.mines:
+        draw_mine(screen, mine)
+    for flash in combat.mine_flashes:
+        progress = 1 - flash.remaining / cfg.MINE_FLASH_TIME
+        radius = round(9 + (cfg.MINE_BLAST_RADIUS - 9) * progress)
+        pygame.draw.circle(screen, (130, 246, 190), flash.position, radius, max(1, round(5 * (1 - progress))))
     for zone in combat.damage_zones:
         draw_damage_zone(screen, zone.position, zone.radius, zone.warning_remaining, zone.active_remaining)
     for explosion in combat.explosions:
@@ -175,8 +181,6 @@ def draw_world(screen: pygame.Surface, background: pygame.Surface, world: World)
             if heal is not None:
                 draw_heal_flash(screen, actor, heal.remaining)
             draw_player(screen, actor, combat.pencil_direction, combat.hurt_cooldown > 0, blink)
-            if ArmorPiece.CHEST in actor.pieces:
-                draw_keyboard(screen, actor.position, combat.keyboard_direction, combat.elapsed)
         else:
             draw_enemy(screen, actor)
     if outcome is None:
@@ -197,6 +201,14 @@ def draw_world(screen: pygame.Surface, background: pygame.Surface, world: World)
         if isinstance(enemy, Boss) and enemy.kind != BossKind.FINAL:
             height = round(enemy.stats.radius * (2 * BOSS_VISUAL_SCALE[enemy.kind] - 1))
             draw_boss_health(screen, enemy, round(enemy.position.x), round(enemy.position.y) - height)
+            if outcome is None and combat.elapsed - enemy.spawned_at < cfg.MINIBOSS_INTRO_TIME:
+                name, color = BOSS_LOOK[enemy.kind]
+                title = text_sprite(f"¡Apareció {name}!", 29, (250, 242, 224))
+                rect = title.get_rect(midtop=(screen.get_width() // 2, 43))
+                frame = rect.inflate(24, 10)
+                pygame.draw.rect(screen, (27, 32, 43), frame, border_radius=6)
+                pygame.draw.rect(screen, color, frame, 2, border_radius=6)
+                screen.blit(title, rect)
     for number in combat.feedback:
         draw_number(screen, number)
     if world.final_burst_position is not None:
@@ -272,18 +284,19 @@ def draw_player(screen: pygame.Surface, player: Player, aim: Vector2, invulnerab
     pygame.draw.line(screen, (250, 226, 184), tip - aim * 8, tip, 3)
 
 
-def draw_keyboard(screen: pygame.Surface, position: Vector2, aim: Vector2, elapsed: float) -> None:
-    center = position + Vector2(cfg.KEYBOARD_OFFSET) + Vector2(0, sin(elapsed * 6) * 3)
-    lengthwise = aim * 14
-    crosswise = Vector2(-aim.y, aim.x) * 7
-    corners = (center - lengthwise - crosswise, center + lengthwise - crosswise,
-               center + lengthwise + crosswise, center - lengthwise + crosswise)
-    pygame.draw.polygon(screen, (37, 49, 75), corners)
-    pygame.draw.polygon(screen, (148, 213, 251), corners, 2)
-    for along in (-0.62, -0.21, 0.21, 0.62):
-        for across in (-0.4, 0.4):
-            point = center + lengthwise * along + crosswise * across
-            pygame.draw.circle(screen, (197, 232, 255), point, 1)
+def draw_mine(screen: pygame.Surface, mine: MineGroup) -> None:
+    pressed = mine.triggered_at is not None
+    for index in range(mine.exploded, len(mine.positions)):
+        rect = pygame.Rect(0, 0, 34, 20)
+        rect.center = mine.positions[index]
+        pygame.draw.rect(screen, (22, 29, 43), rect.move(0, 3), border_radius=4)
+        if pressed:
+            rect.y += 2
+        pygame.draw.rect(screen, (44, 56, 70), rect, border_radius=4)
+        pygame.draw.rect(screen, (174, 199, 208), rect, 1, border_radius=4)
+        led = (115, 255, 155) if pressed else (255, 111, 106)
+        pygame.draw.circle(screen, led, (rect.right - 5, rect.top + 4), 2)
+        draw_centered_text(screen, mine.labels[index], 15, (241, 248, 247), rect.center)
 
 
 def draw_tiger_aura(screen: pygame.Surface, position: Vector2, elapsed: float) -> None:
@@ -386,10 +399,7 @@ def draw_heal_flash(screen: pygame.Surface, player: Player, remaining: float) ->
 
 
 NUMBER_LOOK = {
-    FeedbackKind.ENEMY_DAMAGE: ("", "", (255, 205, 149), 20, 29),
-    FeedbackKind.PLAYER_DAMAGE: ("−", "", (255, 151, 159), 24, 0),
     FeedbackKind.HEAL: ("+", " HP", (166, 251, 185), 23, -42),
-    FeedbackKind.XP: ("+", " XP", (151, 228, 255), 21, 42),
 }
 
 
@@ -398,11 +408,7 @@ def draw_number(screen: pygame.Surface, number: FloatingNumber) -> None:
     amount = f"{number.amount:.1f}".rstrip("0").rstrip(".").replace(".", ",")
     label = f"{prefix}{amount}{suffix}"
     progress = 1 - number.remaining / cfg.FEEDBACK_TIME
-    if number.kind == FeedbackKind.ENEMY_DAMAGE:
-        start_height = 24 if isinstance(number.target, Boss) else -8
-        y_offset = start_height - progress * 56
-    else:
-        y_offset = -27 - progress * 33
+    y_offset = -27 - progress * 33
     x, y = number.position + Vector2(offset, y_offset)
     front = text_sprite(label, size, color)
     center = (max(front.get_width() // 2 + 2, min(ARENA_WIDTH - front.get_width() // 2 - 2, round(x))), max(10, round(y)))
@@ -846,9 +852,9 @@ def draw_enemy(screen: pygame.Surface, enemy: Enemy) -> None:
 
 
 BOSS_LOOK = {
-    BossKind.TU1: ("TU1 · Diego el vago", (155, 110, 198)),
-    BossKind.TU2: ("TU2 · Diego el faltón", (220, 127, 87)),
-    BossKind.TU3: ("TU3 · Diego el trabajador sin tiempo", (89, 179, 160)),
+    BossKind.TU1: ("Diego el vago", (155, 110, 198)),
+    BossKind.TU2: ("Diego el faltón", (220, 127, 87)),
+    BossKind.TU3: ("Diego el trabajador sin tiempo", (89, 179, 160)),
     BossKind.FINAL: ("Profesor Final", (211, 183, 111)),
 }
 BOSS_VISUAL_SCALE = {BossKind.TU1: 1.15, BossKind.TU2: 1.19, BossKind.TU3: 1.23}
@@ -884,14 +890,10 @@ def boss_sprite(kind: BossKind, radius: int) -> pygame.Surface:
 
 
 def draw_boss_health(screen: pygame.Surface, boss: Boss, x: int, y: int) -> None:
-    title, color = BOSS_LOOK[boss.kind]
-    label = text_sprite(f"{title}  ·  {ceil(boss.hp)}/{ceil(boss.max_hp)}", 19, (250, 242, 224))
-    center_x = max(label.get_width() // 2 + 8, min(x, ARENA_WIDTH - label.get_width() // 2 - 8))
-    label_floor = 151 if center_x - label.get_width() // 2 < 289 else 108
-    label_rect = label.get_rect(midbottom=(center_x, max(label_floor, y - 14)))
-    pygame.draw.rect(screen, (27, 32, 43), label_rect.inflate(12, 6), border_radius=5)
-    screen.blit(label, label_rect)
-    bar = pygame.Rect(center_x - 46, label_rect.bottom + 4, 92, 6)
+    color = BOSS_LOOK[boss.kind][1]
+    bar = pygame.Rect(0, 0, 92, 6)
+    bar.midbottom = (x, y - 5)
+    bar.clamp_ip(screen.get_rect())
     draw_meter(screen, bar, boss.hp / boss.max_hp, color)
 
 
@@ -969,9 +971,6 @@ def draw_projectile(screen: pygame.Surface, shot: Projectile) -> None:
                 pygame.draw.polygon(screen, (255, 111, 130), ((x, y - radius), (x + radius, y),
                                                               (x, y + radius), (x - radius, y)))
                 pygame.draw.circle(screen, (255, 225, 215), shot.position, 2)
-    elif shot.weapon == WeaponKind.KEYBOARD:
-        sprite = text_sprite("</>", 22, (154, 223, 255))
-        screen.blit(sprite, sprite.get_rect(center=shot.position))
     elif shot.weapon == WeaponKind.TIGER:
         forward = shot.velocity.normalize()
         side = Vector2(-forward.y, forward.x)
@@ -1004,9 +1003,12 @@ def draw_player_bars(screen: pygame.Surface, player: Player, state: ProgressionS
     draw_centered_text(screen, "Vida", 19, (240, 247, 250), (42, panel.y + 13))
     ratio = player.hp / player.max_hp
     color = (112, 235, 169) if ratio > 0.35 else (255, 132, 127)
-    draw_meter(screen, pygame.Rect(68, panel.y + 9, 205, 9), ratio, color)
-    draw_centered_text(screen, "Nivel", 19, (240, 247, 250), (42, panel.y + 39))
-    draw_meter(screen, pygame.Rect(68, panel.y + 35, 205, 9), state.xp / state.xp_needed, (123, 200, 255))
+    draw_meter(screen, pygame.Rect(68, panel.y + 9, 132, 9), ratio, color)
+    draw_centered_text(screen, f"{ceil(player.hp)}/{ceil(player.max_hp)}", 18, (240, 247, 250), (242, panel.y + 13))
+    draw_centered_text(screen, "XP", 19, (240, 247, 250), (42, panel.y + 39))
+    draw_meter(screen, pygame.Rect(68, panel.y + 35, 132, 9), state.xp / state.xp_needed, (123, 200, 255))
+    xp = f"{state.xp:g}".replace(".", ",")
+    draw_centered_text(screen, f"{xp}/{state.xp_needed}", 18, (240, 247, 250), (242, panel.y + 39))
     if player.god_remaining > 0:
         remaining = f"{ceil(player.god_remaining * 10) / 10:.1f}".replace(".", ",")
         text = text_sprite(f"MODO GOD · {remaining} s", 19, (255, 239, 193))
@@ -1140,7 +1142,7 @@ def draw_upgrade_menu(screen: pygame.Surface, state: ProgressionState, player: P
         increase *= cfg.UPGRADE_DIMINISHING_FACTOR**count
         description = f"+{increase:.1%} {trait}".replace(".", ",")
         if upgrade == Upgrade.QUESTION_BANK:
-            description = "Lápiz +1 proyectil ligero" if count == 0 else "Lápiz y teclado +1 proyectil ligero"
+            description = "Lápiz +1 proyectil ligero"
         center_span = 314 * (len(state.upgrades) - 1) // 2
         card = pygame.Rect(492 - center_span + 314 * (index - 1), 267, 296, 155)
         pygame.draw.rect(screen, (36, 49, 65), card, border_radius=13)
