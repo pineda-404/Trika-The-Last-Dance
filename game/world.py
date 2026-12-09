@@ -59,9 +59,9 @@ class World:
         world.combat.spawn_cooldown = 0
         upgrade = cfg.Upgrade
         loadout = {
-            BossKind.TU1: (upgrade.WIRED_MOUSE, upgrade.NOTES),
+            BossKind.TU1: (upgrade.RUN_TO_EXAM, upgrade.NOTES),
             BossKind.TU2: (upgrade.NIGHT_COFFEE, upgrade.QUESTION_BANK, upgrade.BACKPACK),
-            BossKind.TU3: (upgrade.WIRED_MOUSE, upgrade.CALCULATOR, upgrade.NOTES),
+            BossKind.TU3: (upgrade.RUN_TO_EXAM, upgrade.CALCULATOR, upgrade.NOTES),
             BossKind.FINAL: (upgrade.QUESTION_BANK, upgrade.NIGHT_COFFEE, upgrade.RUN_TO_EXAM),
         }
         for stage, choices in loadout.items():

@@ -6,6 +6,7 @@ import pygame
 from pygame import Vector2
 
 from game import config as cfg
+from game.combat import mouse_positions
 from game.config import ARENA_HEIGHT, ARENA_SIZE, ARENA_WIDTH, BossKind, EnemyKind, WeaponKind
 from game.entities import ArmorPiece, Boss, Enemy, EnemyPhase, FeedbackKind, FloatingNumber, Player, Projectile
 from game.entities import RGBChannel, SpawnWarning
@@ -181,8 +182,7 @@ def draw_world(screen: pygame.Surface, background: pygame.Surface, world: World)
     if outcome is None:
         for warning in combat.cancelled_warnings:
             draw_cancelled_warning(screen, warning)
-    if combat.mouse is not None:
-        tip = combat.mouse.position
+    for tip in mouse_positions(world.player, combat.elapsed):
         hand = world.player.position
         pygame.draw.line(screen, (30, 29, 44), hand, tip, 6)
         pygame.draw.line(screen, (224, 192, 137), hand, tip, 3)
@@ -1115,7 +1115,6 @@ def draw_clock(screen: pygame.Surface, time_remaining: float) -> None:
 
 
 UPGRADE_TEXT = {
-    Upgrade.WIRED_MOUSE: ("Mouse con cable", 0, ""),
     Upgrade.NOTES: ("Apuntes", cfg.UPGRADE_DAMAGE_INCREASE, "de daño"),
     Upgrade.NIGHT_COFFEE: ("Café de amanecida", cfg.UPGRADE_FIRE_RATE_INCREASE, "de cadencia"),
     Upgrade.QUESTION_BANK: ("Banco de exámenes", 0, ""),
@@ -1140,8 +1139,6 @@ def draw_upgrade_menu(screen: pygame.Surface, state: ProgressionState, player: P
         count = player.upgrade_counts.get(upgrade, 0)
         increase *= cfg.UPGRADE_DIMINISHING_FACTOR**count
         description = f"+{increase:.1%} {trait}".replace(".", ",")
-        if upgrade == Upgrade.WIRED_MOUSE:
-            description = ("Lanza y recoge el mouse", "Cable más largo", "Se ancla antes de volver")[count]
         if upgrade == Upgrade.QUESTION_BANK:
             description = "Lápiz +1 proyectil ligero" if count == 0 else "Lápiz y teclado +1 proyectil ligero"
         center_span = 314 * (len(state.upgrades) - 1) // 2

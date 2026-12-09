@@ -35,18 +35,7 @@ class PixelScan:
 
 
 @dataclass
-class MouseSwing:
-    position: Vector2
-    tip: Vector2
-    start: Vector2
-    age: float = 0.0
-    hit: set[int] = field(default_factory=set)
-
-
-@dataclass
 class CombatState:
-    mouse: MouseSwing | None = None
-    mouse_cooldown: float = 0.0
     enemies: list[Enemy] = field(default_factory=list)
     projectiles: list[Projectile] = field(default_factory=list)
     spawn_warnings: list[SpawnWarning] = field(default_factory=list)
@@ -88,7 +77,7 @@ def step_combat(state: CombatState, player: Player, dt: float, rng: Random) -> l
     state.explosions = [explosion for explosion in state.explosions if explosion.remaining > 0]
 
     # Un proyectil que alcanza al Examen armado aún puede interrumpir la explosión.
-    step_mouse(state, player, dt)
+    step_mouse(state, player)
     advance_projectiles(state, player, dt)
     advance_damage_zones(state, player, dt)
     defeats = []
@@ -126,42 +115,29 @@ def step_combat(state: CombatState, player: Player, dt: float, rng: Random) -> l
     return defeats
 
 
-def step_mouse(state: CombatState, player: Player, dt: float) -> None:
-    rank = player.upgrade_counts.get(Upgrade.WIRED_MOUSE, 0)
-    if not rank:
-        return
-    swing = state.mouse
-    if swing is None:
-        state.mouse_cooldown = max(0.0, state.mouse_cooldown - dt)
-        if state.mouse_cooldown or not state.enemies:
-            return
-        start = player.position.copy()
-        tip = start + player.facing * cfg.MOUSE_REACH[rank - 1] * player.range_multiplier
-        tip.x = max(cfg.PLAYFIELD_LEFT + 8, min(cfg.PLAYFIELD_RIGHT - 8, tip.x))
-        tip.y = max(cfg.PLAYFIELD_TOP + 8, min(cfg.PLAYFIELD_BOTTOM - 8, tip.y))
-        swing = state.mouse = MouseSwing(start.copy(), tip, start)
+def mouse_positions(player: Player, elapsed: float) -> tuple[Vector2, ...]:
+    if ArmorPiece.HELMET not in player.pieces:
+        return ()
+    count = 3 if player.tiger_form else 1
+    offset = Vector2(cfg.MOUSE_ORBIT_RADIUS, 0)
+    angle = elapsed * 360 / cfg.MOUSE_ORBIT_PERIOD
+    return tuple(player.position + offset.rotate(angle + index * 360 / count) for index in range(count))
 
-    swing.age += dt
-    return_at = cfg.MOUSE_OUT_TIME + (cfg.MOUSE_HOLD_TIME if rank == 3 else 0)
-    previous = swing.position.copy()
-    if swing.age <= return_at:
-        swing.position = swing.start.lerp(swing.tip, min(1, swing.age / cfg.MOUSE_OUT_TIME))
-    else:
-        swing.position.move_towards_ip(player.position, cfg.MOUSE_RETURN_SPEED * dt)
+
+def step_mouse(state: CombatState, player: Player) -> None:
+    heads = mouse_positions(player, state.elapsed)
+    if not heads:
+        return
     for enemy in state.enemies:
-        if enemy.hp <= 0 or id(enemy) in swing.hit:
+        if enemy.hp <= 0 or state.elapsed < enemy.mouse_hit_until:
             continue
-        cable = distance_to_segment_squared(enemy.position, player.position, swing.position)
-        head = distance_to_segment_squared(enemy.position, previous, swing.position)
-        if cable <= (enemy.stats.radius + 3)**2 or head <= (enemy.stats.radius + 8)**2:
+        reach = enemy.stats.radius + cfg.MOUSE_HEAD_RADIUS
+        if any(head.distance_squared_to(enemy.position) <= reach**2 for head in heads):
             damage = cfg.MOUSE_DAMAGE * player.primary_damage_multiplier
             enemy.hp -= damage
+            enemy.mouse_hit_until = state.elapsed + cfg.MOUSE_HIT_INTERVAL
             enemy.health_visible_until = state.elapsed + cfg.ENEMY_HEALTH_TIME
             add_feedback(state, enemy.position, damage, FeedbackKind.ENEMY_DAMAGE)
-            swing.hit.add(id(enemy))
-    if swing.age > return_at and swing.position == player.position:
-        state.mouse = None
-        state.mouse_cooldown = cfg.MOUSE_COOLDOWN / player.weapon_fire_rate_multiplier
 
 
 def step_weapons(state: CombatState, player: Player, dt: float) -> None:

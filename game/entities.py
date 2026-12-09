@@ -99,6 +99,7 @@ class Enemy:
     health_visible_until: float = field(init=False, default=0.0)
     damage_scale: float = field(init=False, default=1.0)
     attack_interval_scale: float = field(init=False, default=1.0)
+    mouse_hit_until: float = field(init=False, default=0.0)
     god_hit_until: float = field(init=False, default=0.0)
     phase: EnemyPhase = EnemyPhase.IDLE
     timer: float = 0.0
