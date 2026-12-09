@@ -8,9 +8,18 @@ from random import Random
 
 import pygame
 
-from game.config import ARENA_HEIGHT, ARENA_SIZE, ARENA_WIDTH, COMBAT_TIME_LIMIT, TARGET_FPS, WINDOW_TITLE
+from game.config import (
+    ARENA_SIZE,
+    COMBAT_TIME_LIMIT,
+    PLAYFIELD_BOTTOM,
+    PLAYFIELD_LEFT,
+    PLAYFIELD_RIGHT,
+    PLAYFIELD_TOP,
+    TARGET_FPS,
+    WINDOW_TITLE,
+)
 from game.final_boss import AttackPhase, FinalPattern
-from game.render import draw_world, make_background
+from game.render import MENU_BUTTONS, draw_menu, draw_pause_stats, draw_world, make_background
 from game.world import World
 
 
@@ -49,7 +58,8 @@ def make_god_sound() -> pygame.mixer.Sound | None:
 
 
 def run_game(screen: pygame.Surface, background: pygame.Surface) -> None:
-    world = World()
+    world = None
+    paused = False
     clock = pygame.time.Clock()
     god_sound = make_god_sound()
 
@@ -58,14 +68,39 @@ def run_game(screen: pygame.Surface, background: pygame.Surface) -> None:
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 return
-            if event.type == pygame.KEYDOWN and world.upgrade_choice is None:
-                world.upgrade_choice = UPGRADE_KEYS.get(event.key)
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if world is None and MENU_BUTTONS["Jugar"].collidepoint(event.pos):
+                    world = World()
+                    dt = 0
+                elif paused and MENU_BUTTONS["Volver al inicio"].collidepoint(event.pos):
+                    world = None
+                    paused = False
+                elif paused and MENU_BUTTONS["Reanudar"].collidepoint(event.pos):
+                    paused = False
+                    dt = 0
+            elif event.type == pygame.KEYDOWN and world is not None:
+                if event.key == pygame.K_ESCAPE:
+                    if world.outcome is not None:
+                        world = None
+                    else:
+                        paused = not paused
+                        dt = 0
+                elif not paused and world.upgrade_choice is None:
+                    world.upgrade_choice = UPGRADE_KEYS.get(event.key)
 
-        god_activations = world.progression.god_activations
-        world.step(movement_from_keys(pygame.key.get_pressed()), dt)
-        if god_sound is not None and world.progression.god_activations > god_activations:
-            god_sound.play()
-        draw_world(screen, background, world)
+        if world is None:
+            screen.blit(background, (0, 0))
+            draw_menu(screen, WINDOW_TITLE, ("Jugar",))
+        else:
+            if not paused:
+                god_activations = world.progression.god_activations
+                world.step(movement_from_keys(pygame.key.get_pressed()), dt)
+                if god_sound is not None and world.progression.god_activations > god_activations:
+                    god_sound.play()
+            draw_world(screen, background, world)
+            if paused:
+                draw_menu(screen, "Pausa", ("Reanudar", "Volver al inicio"))
+                draw_pause_stats(screen, world.player, world.progression)
         pygame.display.flip()
 
 
@@ -113,8 +148,8 @@ def run_headless_smoke(screen: pygame.Surface, background: pygame.Surface) -> No
     world.combat.spawn_cooldown = float("inf")
     radius = world.player.radius
     corners = [
-        ((pygame.K_w, pygame.K_a), (radius, radius)),
-        ((pygame.K_DOWN, pygame.K_RIGHT), (ARENA_WIDTH - radius, ARENA_HEIGHT - radius)),
+        ((pygame.K_w, pygame.K_a), (PLAYFIELD_LEFT + radius, PLAYFIELD_TOP + radius)),
+        ((pygame.K_DOWN, pygame.K_RIGHT), (PLAYFIELD_RIGHT - radius, PLAYFIELD_BOTTOM - radius)),
     ]
     for pressed, corner in corners:
         movement = smoke_movement(*pressed)

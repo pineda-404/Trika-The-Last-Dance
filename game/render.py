@@ -138,6 +138,8 @@ def draw_world(screen: pygame.Surface, background: pygame.Surface, world: World)
         draw_enemy_warning(screen, enemy)
         if enemy.kind == BossKind.TU2 and enemy.phase == EnemyPhase.DASHING:
             draw_dash_trail(screen, enemy)
+        elif enemy.kind == EnemyKind.EXAM and enemy.phase == EnemyPhase.DASHING:
+            draw_exam_dash_trail(screen, enemy)
     for token in world.progression.tokens:
         if token.attracted:
             pygame.draw.circle(screen, (187, 250, 246), token.position, 15, 2)
@@ -191,14 +193,6 @@ def draw_world(screen: pygame.Surface, background: pygame.Surface, world: World)
         pygame.draw.line(screen, (113, 229, 221), tip - Vector2(0, 6), tip - Vector2(0, 1), 3)
     for shot in combat.projectiles:
         draw_projectile(screen, shot)
-    damaged = [enemy for enemy in combat.enemies if not isinstance(enemy, Boss)
-               and enemy.health_visible_until > combat.elapsed]
-    if len(damaged) > cfg.ENEMY_HEALTH_LIMIT:
-        damaged.sort(key=lambda enemy: world.player.position.distance_squared_to(enemy.position))
-    for enemy in damaged[:cfg.ENEMY_HEALTH_LIMIT]:
-        rect = pygame.Rect(0, 0, 29, 4)
-        rect.midbottom = (round(enemy.position.x), round(enemy.position.y - enemy.stats.radius - 3))
-        draw_meter(screen, rect, enemy.hp / enemy.max_hp, (255, 153, 137))
     for enemy in combat.enemies:
         if isinstance(enemy, Boss) and enemy.kind != BossKind.FINAL:
             height = round(enemy.stats.radius * (2 * BOSS_VISUAL_SCALE[enemy.kind] - 1))
@@ -242,6 +236,17 @@ def draw_player(screen: pygame.Surface, player: Player, aim: Vector2, invulnerab
     pygame.draw.rect(screen, shirt, (x - 13, feet_y - 23, 26, 18), border_radius=6)
     pygame.draw.circle(screen, skin, (x, feet_y - 27), 10)
     pygame.draw.arc(screen, (42, 36, 42), (x - 10, feet_y - 38, 20, 20), 0.15, 3.10, 4)
+
+    hair = (42, 36, 42)
+    if player.facing.y < 0:
+        pygame.draw.ellipse(screen, hair, (x - 9, feet_y - 36, 18, 16))
+    else:
+        gaze = int(player.facing.x)
+        eye_offsets = (-4, 4) if gaze == 0 else (5 * gaze,)
+        for offset in eye_offsets:
+            eye = (x + offset, feet_y - 27)
+            pygame.draw.circle(screen, (255, 249, 228), eye, 3)
+            pygame.draw.circle(screen, hair, (eye[0] + gaze, eye[1] + int(player.facing.y)), 2)
 
     gold = (246, 184, 82)
     if ArmorPiece.HELMET in player.pieces:
@@ -654,12 +659,11 @@ def draw_enemy_warning(screen: pygame.Surface, enemy: Enemy) -> None:
         pygame.draw.circle(screen, (255, 172, 101), center, cfg.DEADLINE_BLAST_RADIUS, 3)
         radius = round(21 + progress * (cfg.DEADLINE_BLAST_RADIUS - 21))
         pygame.draw.circle(screen, (255, 202, 133), center, radius, 2)
-    elif enemy.kind in (EnemyKind.EXAM, BossKind.TU2):
-        if isinstance(enemy, Boss):
-            duration = cfg.TU2_BRANCH_TIME if enemy.dash_leg == 2 else cfg.TU2_DASH_TIME
-            distance = cfg.TU2_DASH_SPEED * duration
-        else:
-            distance = enemy.stats.speed * cfg.EXAM_DASH_TIME
+    elif enemy.kind == EnemyKind.EXAM:
+        draw_exam_charge_cue(screen, enemy)
+    elif enemy.kind == BossKind.TU2:
+        duration = cfg.TU2_BRANCH_TIME if enemy.dash_leg == 2 else cfg.TU2_DASH_TIME
+        distance = cfg.TU2_DASH_SPEED * duration
         draw_dash_warning(screen, enemy, distance)
 
 
@@ -706,6 +710,56 @@ def draw_dash_trail(screen: pygame.Surface, boss: Boss) -> None:
         point = boss.position - boss.dash_direction * (reach * index / 5)
         glow = radial_glow(30 - 2 * index, color, 160 - 18 * index)
         screen.blit(glow, glow.get_rect(center=point))
+
+
+def draw_exam_charge_cue(screen: pygame.Surface, enemy: Enemy) -> None:
+    progress = max(0.0, min(1.0, 1.0 - enemy.timer / cfg.EXAM_WARNING_TIME))
+    # Brillo rojo creciente bajo el Examen al cargar (estilo Brotato) + pista corta de dirección.
+    glow = radial_glow(enemy.stats.radius + 14, (255, 68, 76), round(45 + 115 * progress) // 10 * 10)
+    screen.blit(glow, glow.get_rect(center=enemy.position))
+    direction = enemy.dash_direction
+    if not direction.length_squared():
+        return
+    side = Vector2(-direction.y, direction.x)
+    length = 28 + 28 * progress
+    base = enemy.position + direction * (enemy.stats.radius - 2)
+    tip = base + direction * length
+    layer = attack_glow_layer()
+    layer.fill((0, 0, 0, 0))
+    alpha = round(65 + 145 * progress)
+    band = (
+        base + side * 7,
+        tip + side * 2,
+        tip - side * 2,
+        base - side * 7,
+    )
+    pygame.draw.polygon(layer, (255, 72, 82, alpha), band)
+    pygame.draw.line(layer, (255, 196, 190, min(255, alpha + 35)), base, tip, 2)
+    screen.blit(layer, (0, 0))
+
+
+def draw_exam_dash_trail(screen: pygame.Surface, enemy: Enemy) -> None:
+    direction = enemy.dash_direction
+    if not direction.length_squared():
+        return
+    radius = enemy.stats.radius
+    ghost_base = exam_charge_sprite(radius, 7)
+    for index in (3, 2, 1):
+        point = enemy.position - direction * (index * 13)
+        ghost = ghost_base.copy()
+        ghost.set_alpha(45 + (3 - index) * 35)
+        screen.blit(ghost, ghost.get_rect(midbottom=(round(point.x), round(point.y + radius))))
+
+
+@cache
+def exam_charge_sprite(radius: int, level: int) -> pygame.Surface:
+    base = enemy_sprite(EnemyKind.EXAM, radius).copy()
+    if level <= 0:
+        return base
+    t = min(1.0, level / 8.0)
+    green_blue = round(255 * (1.0 - 0.78 * t))
+    base.fill((255, green_blue, green_blue, 255), special_flags=pygame.BLEND_RGBA_MULT)
+    return base
 
 
 def load_enemy_sprite(kind: EnemyKind | BossKind, radius: int) -> pygame.Surface | None:
@@ -765,8 +819,29 @@ def draw_enemy(screen: pygame.Surface, enemy: Enemy) -> None:
     if isinstance(enemy, Boss):
         display_radius = round(radius * BOSS_VISUAL_SCALE.get(enemy.kind, 1.0))
         sprite = boss_sprite(enemy.kind, display_radius)
-    else:
-        sprite = enemy_sprite(enemy.kind, radius)
+        screen.blit(sprite, sprite.get_rect(midbottom=(x, y + radius)))
+        return
+    if enemy.kind == EnemyKind.EXAM and enemy.phase == EnemyPhase.WARNING:
+        progress = max(0.0, min(1.0, 1.0 - enemy.timer / cfg.EXAM_WARNING_TIME))
+        level = max(1, min(8, round(progress * 8)))
+        sprite = exam_charge_sprite(radius, level)
+        # Encoge ligeramente y retrocede con temblor como un toro cargando el ataque.
+        scale_x = 1.0 + 0.14 * progress
+        scale_y = 1.0 - 0.12 * progress
+        w, h = sprite.get_size()
+        squashed = pygame.transform.smoothscale(sprite, (max(1, round(w * scale_x)), max(1, round(h * scale_y))))
+        direction = enemy.dash_direction
+        pullback = -direction * (5.5 * progress) if direction.length_squared() else Vector2()
+        perp = Vector2(-direction.y, direction.x) if direction.length_squared() else Vector2(1, 0)
+        shake = perp * (sin(progress * 44.0) * (1.2 + 2.4 * progress))
+        draw_pos = enemy.position + pullback + shake
+        screen.blit(squashed, squashed.get_rect(midbottom=(round(draw_pos.x), round(draw_pos.y + radius))))
+        return
+    if enemy.kind == EnemyKind.EXAM and enemy.phase == EnemyPhase.DASHING:
+        sprite = exam_charge_sprite(radius, 8)
+        screen.blit(sprite, sprite.get_rect(midbottom=(x, y + radius)))
+        return
+    sprite = enemy_sprite(enemy.kind, radius)
     screen.blit(sprite, sprite.get_rect(midbottom=(x, y + radius)))
 
 

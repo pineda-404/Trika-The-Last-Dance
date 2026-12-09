@@ -17,7 +17,7 @@ class Outcome(StrEnum):
     EXPELLED = "EXPULSADO"
 
 
-BOSS_ENTRANCES = ((230, 195), (1040, 195), (235, 565), (1045, 565))
+BOSS_ENTRANCES = ((180, 155), (1100, 155), (185, 585), (1095, 585))
 
 
 def clamp_player_position(position: Vector2, radius: int) -> None:
@@ -104,8 +104,12 @@ class World:
             movement = movement.normalize()
 
         start = player.position.copy() if boosted_time > 0 else None
-        if movement:
-            player.facing = movement.normalize()
+        keep_facing = abs(movement.x) == abs(movement.y) and player.facing.dot(movement) > 0
+        if movement and not keep_facing:
+            if abs(movement.x) >= abs(movement.y):
+                player.facing.update(1 if movement.x > 0 else -1, 0)
+            else:
+                player.facing.update(0, 1 if movement.y > 0 else -1)
         player.position += movement * displacement
         clamp_player_position(player.position, player.radius)
         god_activated = step_god_pickup(self.progression, player, COMBAT_TIME_LIMIT - self.time_remaining)

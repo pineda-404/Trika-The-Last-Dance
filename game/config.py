@@ -6,11 +6,11 @@ WINDOW_TITLE = "TRICA: La cuarta oportunidad"
 ARENA_WIDTH = 1280
 ARENA_HEIGHT = 720
 ARENA_SIZE = (ARENA_WIDTH, ARENA_HEIGHT)
-# Márgenes interiores del piso jugable para no superponerse con el mobiliario perimetral.
-ARENA_MARGIN_LEFT = 128
-ARENA_MARGIN_RIGHT = 128
-ARENA_MARGIN_TOP = 150
-ARENA_MARGIN_BOTTOM = 80
+# Márgenes interiores del piso jugable alineados al marco oscuro perimetral (0 px de gap).
+ARENA_MARGIN_LEFT = 56
+ARENA_MARGIN_RIGHT = 56
+ARENA_MARGIN_TOP = 65
+ARENA_MARGIN_BOTTOM = 55
 PLAYFIELD_LEFT = ARENA_MARGIN_LEFT
 PLAYFIELD_RIGHT = ARENA_WIDTH - ARENA_MARGIN_RIGHT
 PLAYFIELD_TOP = ARENA_MARGIN_TOP
