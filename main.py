@@ -10,6 +10,7 @@ import pygame
 
 from game.config import (
     ARENA_SIZE,
+    BossKind,
     COMBAT_TIME_LIMIT,
     PLAYFIELD_BOTTOM,
     PLAYFIELD_LEFT,
@@ -57,8 +58,8 @@ def make_god_sound() -> pygame.mixer.Sound | None:
         return None
 
 
-def run_game(screen: pygame.Surface, background: pygame.Surface) -> None:
-    world = None
+def run_game(screen: pygame.Surface, background: pygame.Surface, boss: BossKind | None = None) -> None:
+    world = World.for_encounter(boss) if boss else None
     paused = False
     clock = pygame.time.Clock()
     god_sound = make_god_sound()
@@ -70,7 +71,7 @@ def run_game(screen: pygame.Surface, background: pygame.Surface) -> None:
                 return
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 if world is None and MENU_BUTTONS["Jugar"].collidepoint(event.pos):
-                    world = World()
+                    world = World.for_encounter(boss) if boss else World()
                     dt = 0
                 elif paused and MENU_BUTTONS["Volver al inicio"].collidepoint(event.pos):
                     world = None
@@ -172,6 +173,8 @@ def main() -> None:
     mode.add_argument("--headless-smoke", action="store_true", help="prueba T01 sin ventana")
     mode.add_argument("--simulate", nargs="?", const=42, type=int, metavar="SEMILLA",
                       help="simula una partida reproducible hasta su desenlace (semilla por defecto: 42)")
+    mode.add_argument("--jefe", type=BossKind, choices=list(BossKind),
+                      help="entra directamente al combate elegido con un equipo predefinido")
     args = parser.parse_args()
     if args.simulate is not None:
         simulate_match(args.simulate)
@@ -189,7 +192,7 @@ def main() -> None:
             run_headless_smoke(screen, background)
         else:
             try:
-                run_game(screen, background)
+                run_game(screen, background, args.jefe)
             except KeyboardInterrupt:
                 print("Partida interrumpida desde la consola.")
                 raise SystemExit(130) from None

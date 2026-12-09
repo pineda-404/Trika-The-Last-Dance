@@ -8,7 +8,7 @@ from game.combat import CombatState, add_feedback, apply_god_contact, step_comba
 from game import config as cfg
 from game.config import ARENA_HEIGHT, ARENA_WIDTH, COMBAT_TIME_LIMIT, BossKind
 from game.entities import ArmorPiece, Boss, EnemyDefeat, FeedbackKind, Player
-from game.progression import ProgressionState, drop_god_reward, grant_boss_piece
+from game.progression import ProgressionState, apply_upgrade, drop_god_reward, grant_boss_piece
 from game.progression import step_god_pickup, step_progression, step_upgrade_choice
 
 
@@ -50,6 +50,35 @@ class World:
             god_rng = Random()
             god_rng.setstate(self.rng.getstate())
             self.progression.god_random_time = god_rng.uniform(*cfg.GOD_RANDOM_DROP_WINDOW)
+
+    @classmethod
+    def for_encounter(cls, boss: BossKind) -> "World":
+        elapsed = cfg.BOSS_SCHEDULE[boss]
+        world = cls(time_remaining=COMBAT_TIME_LIMIT - elapsed)
+        world.combat.elapsed = elapsed
+        world.combat.spawn_cooldown = 0
+        upgrade = cfg.Upgrade
+        loadout = {
+            BossKind.TU1: (upgrade.WIRED_MOUSE, upgrade.NOTES),
+            BossKind.TU2: (upgrade.NIGHT_COFFEE, upgrade.QUESTION_BANK, upgrade.BACKPACK),
+            BossKind.TU3: (upgrade.WIRED_MOUSE, upgrade.CALCULATOR, upgrade.NOTES),
+            BossKind.FINAL: (upgrade.QUESTION_BANK, upgrade.NIGHT_COFFEE, upgrade.RUN_TO_EXAM),
+        }
+        for stage, choices in loadout.items():
+            for choice in choices:
+                world.progression.xp_collected += world.progression.xp_needed
+                apply_upgrade(world.player, choice)
+                world.progression.level += 1
+            if stage == boss:
+                break
+            grant_boss_piece(world.player, stage)
+            world.spawned_bosses.add(stage)
+        world.player.weapon_level = world.progression.level
+        world.player.hp = world.player.max_hp
+        world.progression.god_random_spawned = elapsed >= world.progression.god_random_time
+        world.progression.god_reward_spawned = BossKind.TU2 in world.spawned_bosses
+        world.spawn_due_bosses()
+        return world
 
     @property
     def phase(self) -> int:
