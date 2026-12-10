@@ -3,7 +3,6 @@ from enum import Enum, auto
 
 from pygame import Vector2
 
-from game import config as cfg
 from game.config import (
     ARENA_HEIGHT,
     ARENA_WIDTH,
@@ -52,18 +51,7 @@ class Player:
     god_remaining: float = 0.0
     god_origin: Vector2 | None = None
     god_travel: Vector2 = field(default_factory=Vector2)
-    weapon_level: int = 1
     facing: Vector2 = field(default_factory=lambda: Vector2(1, 0))
-
-    @property
-    def primary_damage_multiplier(self) -> float:
-        practice = min(cfg.WEAPON_LEVEL_DAMAGE_CAP, max(0, self.weapon_level - 1) * cfg.WEAPON_LEVEL_DAMAGE_STEP)
-        return self.damage_multiplier * (1 + practice)
-
-    @property
-    def weapon_fire_rate_multiplier(self) -> float:
-        practice = min(cfg.WEAPON_LEVEL_FIRE_RATE_CAP, max(0, self.weapon_level - 1) * cfg.WEAPON_LEVEL_FIRE_RATE_STEP)
-        return self.fire_rate_multiplier * (1 + practice)
 
     @property
     def movement_speed(self) -> float:

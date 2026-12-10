@@ -135,7 +135,7 @@ def step_mouse(state: CombatState, player: Player) -> None:
             continue
         reach = enemy.stats.radius + cfg.MOUSE_HEAD_RADIUS
         if any(head.distance_squared_to(enemy.position) <= reach**2 for head in heads):
-            damage = cfg.MOUSE_DAMAGE * player.primary_damage_multiplier
+            damage = cfg.MOUSE_DAMAGE * player.damage_multiplier
             hit_enemy(state.elapsed, enemy, damage)
             enemy.mouse_hit_until = state.elapsed + cfg.MOUSE_HIT_INTERVAL
 
@@ -167,9 +167,9 @@ def step_mines(state: CombatState, player: Player, dt: float) -> None:
                 state.mines.pop(oldest)
         if len(state.mines) < cfg.MINE_LIMIT:
             labels = ("Ctrl", "Alt", "Supr") if player.tiger_form else ("Supr",)
-            damage = cfg.MINE_DAMAGE * player.primary_damage_multiplier
+            damage = cfg.MINE_DAMAGE * player.damage_multiplier
             state.mines.append(MineGroup(labels, [player.position.copy()], now, damage))
-            state.next_mine_at = now + cfg.MINE_INTERVAL
+            state.next_mine_at = now + cfg.MINE_INTERVAL / player.fire_rate_multiplier
 
     for mine in state.mines:
         while len(mine.positions) < len(mine.labels) and now >= mine.planted_at + len(mine.positions) * cfg.MINE_DROP_STEP:
@@ -221,7 +221,7 @@ def step_weapon(
         primary = index == extras // 2
         angle = 0 if primary else (index - extras / 2) * cfg.PENCIL_SPREAD_DEGREES
         direction = aim.rotate(angle)
-        damage_multiplier = player.primary_damage_multiplier if primary else player.damage_multiplier * cfg.EXTRA_PROJECTILE_DAMAGE
+        damage_multiplier = player.damage_multiplier if primary else player.damage_multiplier * cfg.EXTRA_PROJECTILE_DAMAGE
         state.projectiles.append(Projectile(
             position=player.position.copy(),
             velocity=direction * stats.speed,
@@ -231,7 +231,7 @@ def step_weapon(
             weapon=weapon,
             can_pierce_basic=final_target is not None,
         ))
-    return stats.interval / player.weapon_fire_rate_multiplier, aim
+    return stats.interval / player.fire_rate_multiplier, aim
 
 
 def hurt_player(state: CombatState, player: Player, damage: float) -> None:

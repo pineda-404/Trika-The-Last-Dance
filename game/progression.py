@@ -75,9 +75,9 @@ def grant_boss_piece(player: Player, boss: BossKind) -> ArmorPiece | None:
         return None
     player.pieces.add(piece)
     if piece == ArmorPiece.HELMET:
-        player.damage_multiplier *= cfg.HELMET_DAMAGE_MULTIPLIER
+        player.damage_multiplier += cfg.HELMET_DAMAGE_MULTIPLIER - 1
     elif piece == ArmorPiece.BOOTS:
-        player.speed *= cfg.BOOTS_SPEED_MULTIPLIER
+        player.speed += cfg.PLAYER_SPEED * (cfg.BOOTS_SPEED_MULTIPLIER - 1)
     return piece
 
 
@@ -169,10 +169,16 @@ def step_progression(
     if state.xp >= state.xp_needed and state.offer_cooldown <= 1e-9:
         state.xp -= state.xp_needed
         state.level += 1
-        player.weapon_level = state.level
         available = [upgrade for upgrade in UPGRADES if player.upgrade_counts.get(upgrade, 0) < cfg.UPGRADE_LIMITS[upgrade]]
         if available:
-            state.upgrades = tuple(rng.sample(available, min(3, len(available))))
+            common = [upgrade for upgrade in available if upgrade != Upgrade.QUESTION_BANK]
+            show_bank = Upgrade.QUESTION_BANK in available and (
+                not common or rng.random() < cfg.QUESTION_BANK_OFFER_CHANCE
+            )
+            cards = rng.sample(common, min(2 if show_bank else 3, len(common)))
+            if show_bank:
+                cards.insert(rng.randrange(len(cards) + 1), Upgrade.QUESTION_BANK)
+            state.upgrades = tuple(cards)
             state.choice_remaining = cfg.UPGRADE_CHOICE_TIME
             state.offer_cooldown = cfg.UPGRADE_MIN_INTERVAL
 
@@ -209,20 +215,17 @@ def apply_upgrade(player: Player, upgrade: Upgrade) -> None:
     if count >= limit:
         return
     player.upgrade_counts[upgrade] = count + 1
-    factor = cfg.UPGRADE_DIMINISHING_FACTOR**count
     match upgrade:
         case Upgrade.NOTES:
-            player.damage_multiplier *= 1 + cfg.UPGRADE_DAMAGE_INCREASE * factor
-        case Upgrade.NIGHT_COFFEE:
-            player.fire_rate_multiplier *= 1 + cfg.UPGRADE_FIRE_RATE_INCREASE * factor
+            player.damage_multiplier += cfg.UPGRADE_DAMAGE_INCREASE
+        case Upgrade.ATTACK_SPEED:
+            player.fire_rate_multiplier += cfg.UPGRADE_FIRE_RATE_INCREASE
         case Upgrade.QUESTION_BANK:
             player.extra_projectiles = min(player.extra_projectiles + cfg.UPGRADE_EXTRA_PROJECTILES, limit)
         case Upgrade.CALCULATOR:
-            player.range_multiplier *= 1 + cfg.UPGRADE_RANGE_INCREASE * factor
+            player.range_multiplier += cfg.UPGRADE_RANGE_INCREASE
         case Upgrade.BACKPACK:
-            previous_max_hp = player.max_hp
-            player.max_hp *= 1 + cfg.UPGRADE_MAX_HP_INCREASE * factor
-            recovery = (player.max_hp - previous_max_hp) * cfg.UPGRADE_HP_RECOVERY_FRACTION
-            player.hp = min(player.max_hp, player.hp + recovery)
+            player.max_hp += cfg.UPGRADE_MAX_HP_INCREASE
+            player.hp = min(player.max_hp, player.hp + cfg.UPGRADE_MAX_HP_INCREASE)
         case Upgrade.RUN_TO_EXAM:
-            player.speed *= 1 + cfg.UPGRADE_SPEED_INCREASE * factor
+            player.speed += cfg.PLAYER_SPEED * cfg.UPGRADE_SPEED_INCREASE

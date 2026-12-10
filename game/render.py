@@ -1022,8 +1022,8 @@ def draw_pause_stats(screen: pygame.Surface, player: Player, state: ProgressionS
     resistance = 1 - cfg.CHEST_DAMAGE_MULTIPLIER if ArmorPiece.CHEST in player.pieces else 0
     rows = (
         ("Nivel", f"{state.level}  ·  {state.xp:g}/{state.xp_needed} XP"),
-        ("Daño", f"+{player.primary_damage_multiplier - 1:.0%}"),
-        ("Cadencia", f"+{player.weapon_fire_rate_multiplier - 1:.0%}"),
+        ("Daño", f"+{player.damage_multiplier - 1:.0%}"),
+        ("Cooldown entre ataques", f"{1 / player.fire_rate_multiplier - 1:.0%}"),
         ("Alcance", f"+{player.range_multiplier - 1:.0%}"),
         ("Velocidad", f"{player.movement_speed:.0f} px/s"),
         ("Resistencia", f"{resistance:.0%}"),
@@ -1109,12 +1109,12 @@ def draw_clock(screen: pygame.Surface, time_remaining: float) -> None:
 
 
 UPGRADE_TEXT = {
-    Upgrade.NOTES: ("Apuntes", cfg.UPGRADE_DAMAGE_INCREASE, "de daño"),
-    Upgrade.NIGHT_COFFEE: ("Café de amanecida", cfg.UPGRADE_FIRE_RATE_INCREASE, "de cadencia"),
+    Upgrade.NOTES: ("Daño", cfg.UPGRADE_DAMAGE_INCREASE, "de daño"),
+    Upgrade.ATTACK_SPEED: ("Velocidad de ataque", cfg.UPGRADE_FIRE_RATE_INCREASE, "de velocidad de ataque"),
     Upgrade.QUESTION_BANK: ("Banco de exámenes", 0, ""),
-    Upgrade.CALCULATOR: ("Calculadora", cfg.UPGRADE_RANGE_INCREASE, "de alcance"),
-    Upgrade.BACKPACK: ("Mochila", cfg.UPGRADE_MAX_HP_INCREASE, "de vida máxima y cura parcial"),
-    Upgrade.RUN_TO_EXAM: ("Correr al parcial", cfg.UPGRADE_SPEED_INCREASE, "de velocidad"),
+    Upgrade.CALCULATOR: ("Alcance", cfg.UPGRADE_RANGE_INCREASE, "de alcance"),
+    Upgrade.BACKPACK: ("Vida máxima", cfg.UPGRADE_MAX_HP_INCREASE, "de vida máxima y cura parcial"),
+    Upgrade.RUN_TO_EXAM: ("Velocidad de movimiento", cfg.UPGRADE_SPEED_INCREASE, "de velocidad"),
 }
 
 
@@ -1131,10 +1131,11 @@ def draw_upgrade_menu(screen: pygame.Surface, state: ProgressionState, player: P
     for index, upgrade in enumerate(state.upgrades, start=1):
         title, increase, trait = UPGRADE_TEXT[upgrade]
         count = player.upgrade_counts.get(upgrade, 0)
-        increase *= cfg.UPGRADE_DIMINISHING_FACTOR**count
-        description = f"+{increase:.1%} {trait}".replace(".", ",")
+        description = f"{increase:+.0%} {trait}"
+        if upgrade == Upgrade.BACKPACK:
+            description = f"+{increase} HP máximos y cura {increase} HP"
         if upgrade == Upgrade.QUESTION_BANK:
-            description = "Lápiz +1 proyectil ligero"
+            description = "Raro · Lápiz +1 proyectil ligero"
         center_span = 314 * (len(state.upgrades) - 1) // 2
         card = pygame.Rect(492 - center_span + 314 * (index - 1), 267, 296, 155)
         pygame.draw.rect(screen, (36, 49, 65), card, border_radius=13)

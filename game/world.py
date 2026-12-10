@@ -42,7 +42,6 @@ class World:
     final_burst_remaining: float = 0.0
 
     def __post_init__(self) -> None:
-        self.player.weapon_level = self.progression.level
         # La progresión es reproducible sin consumir números del RNG de combate.
         self.progression_rng = Random()
         self.progression_rng.setstate(self.rng.getstate())
@@ -60,9 +59,9 @@ class World:
         upgrade = cfg.Upgrade
         loadout = {
             BossKind.TU1: (upgrade.RUN_TO_EXAM, upgrade.NOTES),
-            BossKind.TU2: (upgrade.NIGHT_COFFEE, upgrade.QUESTION_BANK, upgrade.BACKPACK),
+            BossKind.TU2: (upgrade.ATTACK_SPEED, upgrade.QUESTION_BANK, upgrade.BACKPACK),
             BossKind.TU3: (upgrade.RUN_TO_EXAM, upgrade.CALCULATOR, upgrade.NOTES),
-            BossKind.FINAL: (upgrade.QUESTION_BANK, upgrade.NIGHT_COFFEE, upgrade.RUN_TO_EXAM),
+            BossKind.FINAL: (upgrade.QUESTION_BANK, upgrade.ATTACK_SPEED, upgrade.RUN_TO_EXAM),
         }
         for stage, choices in loadout.items():
             for choice in choices:
@@ -73,7 +72,6 @@ class World:
                 break
             grant_boss_piece(world.player, stage)
             world.spawned_bosses.add(stage)
-        world.player.weapon_level = world.progression.level
         world.player.hp = world.player.max_hp
         world.progression.god_random_spawned = elapsed >= world.progression.god_random_time
         world.progression.god_reward_spawned = BossKind.TU2 in world.spawned_bosses
