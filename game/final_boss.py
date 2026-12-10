@@ -92,13 +92,6 @@ def step_final_attack(
     attack: FinalAttack, boss: Boss, player: Player, projectiles: list[Projectile], dt: float, rng: Random,
 ) -> bool:
     """Avanza el patrón y devuelve si el jugador toca un peligro persistente."""
-    if not attack.enraged and boss.hp <= boss.max_hp * cfg.FINAL_ENRAGE_HP_FRACTION:
-        attack.enraged = True
-        attack.pattern = FinalPattern.NETWORK
-        clear_rgb_projectiles(projectiles)
-        begin_warning(attack, player, rng, giant=True)
-        return False
-
     attack.remaining -= dt
     attack.network_fade = max(0.0, attack.network_fade - dt)
     if attack.phase == AttackPhase.REST:

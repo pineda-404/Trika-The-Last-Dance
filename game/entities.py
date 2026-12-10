@@ -114,6 +114,9 @@ class Boss(Enemy):
     kind: BossKind
     shot_timer: float = BOSS_WARMUP
     next_attack_is_zone: bool = False
+    course_index: int = 0
+    legacy_until: float = 0.0
+    giant_started: bool = False
     dash_leg: int = 1
     spawned_at: float = 0.0
 

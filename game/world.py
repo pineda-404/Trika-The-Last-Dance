@@ -5,6 +5,7 @@ from random import Random
 from pygame import Vector2
 
 from game.combat import CombatState, add_feedback, apply_god_contact, step_combat
+from game.course_attacks import CoursePattern, active_tile
 from game import config as cfg
 from game.config import ARENA_HEIGHT, ARENA_WIDTH, COMBAT_TIME_LIMIT, BossKind
 from game.entities import ArmorPiece, Boss, EnemyDefeat, FeedbackKind, Player
@@ -137,6 +138,11 @@ class World:
                 player.facing.update(1 if movement.x > 0 else -1, 0)
             else:
                 player.facing.update(0, 1 if movement.y > 0 else -1)
+        attack = self.combat.course_attack
+        if (attack and attack.pattern == CoursePattern.MASK and boosted_time == 0
+                and any(tile.group == 2 and active_tile(attack, tile) and tile.rect.collidepoint(player.position)
+                        for tile in attack.tiles)):
+            displacement *= 0.82
         player.position += movement * displacement
         clamp_player_position(player.position, player.radius)
         god_activated = step_god_pickup(self.progression, player, COMBAT_TIME_LIMIT - self.time_remaining)

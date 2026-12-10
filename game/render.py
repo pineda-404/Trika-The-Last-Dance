@@ -5,6 +5,7 @@ from pathlib import Path
 import pygame
 from pygame import Vector2
 
+from game.course_render import draw_course
 from game import config as cfg
 from game.combat import mouse_positions
 from game.config import ARENA_HEIGHT, ARENA_SIZE, ARENA_WIDTH, BossKind, EnemyKind, WeaponKind
@@ -131,6 +132,8 @@ def draw_world(screen: pygame.Surface, background: pygame.Surface, world: World)
         scan = combat.pixel_scan
         duration = cfg.TU3_PIXEL_WARNING if scan.row == 0 else cfg.TU3_PIXEL_STEP_WARNING
         draw_pixel_scan(screen, scan.rows, scan.row, scan.warning_remaining, duration)
+    if combat.course_attack is not None:
+        draw_course(screen, combat.course_attack)
     for mine in combat.mines:
         draw_mine(screen, mine)
     for flash in combat.mine_flashes:

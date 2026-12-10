@@ -9,7 +9,8 @@ from game.config import BossKind, EnemyKind, Upgrade, WeaponKind
 from game.entities import ArmorPiece, Boss, DamageZone, Enemy, EnemyDefeat, EnemyPhase, Explosion
 from game.entities import FeedbackKind, FloatingNumber, MineGroup, Player, Projectile, SpawnWarning
 from game.final_boss import AttackPhase, FinalAttack, FinalPattern, clear_rgb_projectiles, distance_to_segment_squared
-from game.final_boss import step_final_attack, touches_cell
+from game.course_attacks import MINI_COURSE, CourseAttack, CoursePattern, begin_course, course_damage, swept_fourier_damage
+from game.final_boss import begin_warning, NetworkVariant, step_final_attack, touches_cell
 
 
 @dataclass
@@ -36,6 +37,7 @@ class PixelScan:
 
 @dataclass
 class CombatState:
+    course_attack: CourseAttack | None = None
     enemies: list[Enemy] = field(default_factory=list)
     projectiles: list[Projectile] = field(default_factory=list)
     spawn_warnings: list[SpawnWarning] = field(default_factory=list)
@@ -87,6 +89,7 @@ def step_combat(state: CombatState, player: Player, dt: float, rng: Random) -> l
     for enemy in state.enemies:
         if isinstance(enemy, Boss):
             if enemy.hp <= 0:
+                state.course_attack = None
                 state.boss_defeats.append(enemy.kind)
                 if enemy.kind == BossKind.FINAL:
                     state.final_defeat_position = enemy.position.copy()
@@ -511,23 +514,142 @@ def fire_boss_shot(state: CombatState, boss: Boss, direction: Vector2, speed: fl
     ))
 
 
+def move_course_boss(boss: Boss, player: Player, attack: CourseAttack, dt: float) -> None:
+    # Las zonas ya anunciadas permanecen fijas en el mundo.
+    if attack.pattern == CoursePattern.RASTER and attack.age < attack.warning:
+        return
+    offset=player.position-boss.position
+    distance=offset.length()
+    if distance<1e-6: return
+    direction=offset/distance
+    speed=boss.stats.speed*(.55 if boss.kind==BossKind.TU1 else .40)
+    keep=cfg.FINAL_KEEP_DISTANCE if boss.kind==BossKind.FINAL else 135
+    if attack.pattern==CoursePattern.LATENT:
+        radial=max(-.6,min(.6,(distance-keep)/100))
+        velocity=(direction*radial+direction.rotate(90*attack.direction)*.8)*speed
+        move_enemy(boss,velocity*dt)
+    else:
+        # Si ya está a distancia de combate, se desplaza lateralmente en vez de congelarse.
+        radial=max(0,min(1,(distance-keep)/55))
+        tangent=direction.rotate(90*attack.direction)
+        move_enemy(boss,(direction*radial+tangent*(1-radial)*.65)*speed*dt)
+
+
+def tick_course_attack(state, attack, player, dt):
+    previous=attack.age
+    attack.age += dt
+    if attack.remaining <= 1e-9: return True
+    # Durante la primera mitad del aviso el eje sigue al jugador; luego queda fijo.
+    if attack.pattern==CoursePattern.FOURIER and 0 <= attack.age < .55*attack.warning:
+        attack.aim=player.position.copy()
+    final = attack.owner==BossKind.FINAL
+    persistent = attack.pattern in (CoursePattern.RASTER,CoursePattern.METEORS,CoursePattern.MASK)
+    limit = 3 if final and persistent else 2
+    if attack.hit_count < limit and attack.age >= attack.next_hit_age and state.hurt_cooldown == 0 and player.god_remaining <= 0 and player.hp > 0:
+        damage = (swept_fourier_damage(attack,player.position,player.radius,previous)
+                  if attack.pattern==CoursePattern.FOURIER else course_damage(attack, player.position, player.radius))
+        if damage > 0:
+            hp_before = player.hp
+            phase2 = final and state.final_attack is not None and state.final_attack.enraged
+            hurt_player(state, player, damage * (cfg.FINAL_PHASE2_DAMAGE_MULTIPLIER if phase2 else 1) * (cfg.COURSE_REHIT_FACTOR if attack.hit_count else 1))
+            if player.hp < hp_before:
+                attack.hit = True
+                attack.hit_count += 1
+                attack.next_hit_age = attack.age + (cfg.FINAL_COURSE_REHIT_INTERVAL if final and persistent else cfg.COURSE_REHIT_INTERVAL)
+    return False
+
+
 def step_boss(state: CombatState, boss: Boss, player: Player, dt: float, rng: Random) -> None:
+    if boss.kind == BossKind.FINAL:
+        step_professor(state, boss, player, dt, rng)
+        return
+    if state.course_attack is not None:
+        advance_course(state, boss, player, dt)
+        return
+    sequence = MINI_COURSE[boss.kind]
+    if boss.legacy_until:
+        if (state.elapsed < boss.legacy_until or state.tu1_beam or state.pixel_scan
+                or boss.phase in (EnemyPhase.WARNING, EnemyPhase.DASHING)):
+            step_original_miniboss(state, boss, player, dt)
+            return
+        boss.legacy_until = 0
+    boss.shot_timer -= dt
+    if boss.shot_timer <= 0:
+        pattern = sequence[boss.course_index % len(sequence)]
+        boss.course_index += 1
+        state.course_attack = begin_course(pattern, player.position, rng, boss.position, boss.kind)
+
+
+def advance_course(state, boss, player, dt):
+    attack = state.course_attack
+    move_course_boss(boss, player, attack, dt)
+    if tick_course_attack(state, attack, player, dt):
+        state.course_attack = None
+        boss.shot_timer = 0.65
+        if boss.kind in MINI_COURSE and boss.course_index % len(MINI_COURSE[boss.kind]) == 0:
+            boss.legacy_until = state.elapsed + 6
+
+
+PHASE_ONE = (FinalPattern.RGB, CoursePattern.FOURIER, FinalPattern.NETWORK, CoursePattern.CLONES,
+             FinalPattern.GRID, CoursePattern.MASK, FinalPattern.DIFFUSION)
+PHASE_TWO = (CoursePattern.METEORS, CoursePattern.METEORS, CoursePattern.RASTER, CoursePattern.METEORS)
+
+
+def step_professor(state, boss, player, dt, rng):
+    if state.final_attack is None:
+        state.final_attack = FinalAttack()
+    attack = state.final_attack
+    if not boss.giant_started and boss.hp <= boss.max_hp * cfg.GIANT_NETWORK_HP_FRACTION:
+        boss.giant_started = True
+        state.course_attack = None
+        clear_rgb_projectiles(state.projectiles)
+        attack.pattern = FinalPattern.NETWORK
+        begin_warning(attack, player, rng, giant=True)
+        return
+    giant_running = (attack.pattern == FinalPattern.NETWORK and attack.network_variant == NetworkVariant.GIANT
+                     and attack.phase != AttackPhase.REST)
+    if not attack.enraged and not giant_running and boss.hp <= boss.max_hp * cfg.FINAL_ENRAGE_HP_FRACTION:
+        attack.enraged = True
+        state.course_attack = None
+        attack.phase = AttackPhase.REST
+        attack.remaining = 0.8
+        clear_rgb_projectiles(state.projectiles)
+        boss.course_index = 0
+    if state.course_attack is not None:
+        advance_course(state, boss, player, dt)
+        attack.remaining = 0.65
+        return
+    if attack.phase == AttackPhase.REST:
+        attack.remaining -= dt
+        attack.network_fade = max(0, attack.network_fade - dt)
+        if attack.remaining > 0:
+            return
+        sequence = PHASE_TWO if attack.enraged else PHASE_ONE
+        pattern = sequence[boss.course_index % len(sequence)]
+        boss.course_index += 1
+        if isinstance(pattern, CoursePattern):
+            state.course_attack = begin_course(pattern, player.position, rng, boss.position, boss.kind)
+            return
+        attack.pattern = pattern
+        begin_warning(attack, player, rng)
+        if pattern == FinalPattern.RGB:
+            attack.angle = (player.position - boss.position).as_polar()[1]
+        return
+    if attack.pattern != FinalPattern.RGB:
+        offset = player.position - boss.position
+        if offset.length() > cfg.FINAL_KEEP_DISTANCE:
+            move_enemy(boss, offset.normalize() * min(boss.stats.speed * dt, offset.length() - cfg.FINAL_KEEP_DISTANCE))
+    if step_final_attack(attack, boss, player, state.projectiles, dt, rng):
+        hurt_player(state, player, boss.stats.damage)
+
+
+def step_original_miniboss(state, boss, player, dt):
     offset = player.position - boss.position
     distance = offset.length()
     direction = offset / distance if distance else Vector2(1, 0)
     if boss.kind == BossKind.TU2:
         step_tu2(state, boss, player, direction, distance, dt)
         return
-    if boss.kind == BossKind.FINAL:
-        if state.final_attack is None:
-            state.final_attack = FinalAttack()
-        if state.final_attack.phase == AttackPhase.REST or state.final_attack.pattern != FinalPattern.RGB:
-            travel = min(boss.stats.speed * dt, max(0.0, distance - cfg.FINAL_KEEP_DISTANCE))
-            move_enemy(boss, direction * travel)
-        if step_final_attack(state.final_attack, boss, player, state.projectiles, dt, rng):
-            hurt_player(state, player, boss.stats.damage)
-        return
-
     if boss.kind == BossKind.TU1:
         step_tu1(state, boss, player, direction, distance, dt)
         return
