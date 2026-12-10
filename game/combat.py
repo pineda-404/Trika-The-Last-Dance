@@ -136,9 +136,8 @@ def step_mouse(state: CombatState, player: Player) -> None:
         reach = enemy.stats.radius + cfg.MOUSE_HEAD_RADIUS
         if any(head.distance_squared_to(enemy.position) <= reach**2 for head in heads):
             damage = cfg.MOUSE_DAMAGE * player.primary_damage_multiplier
-            enemy.hp -= damage
+            hit_enemy(state.elapsed, enemy, damage)
             enemy.mouse_hit_until = state.elapsed + cfg.MOUSE_HIT_INTERVAL
-            enemy.health_visible_until = state.elapsed + cfg.ENEMY_HEALTH_TIME
 
 
 def step_weapons(state: CombatState, player: Player, dt: float) -> None:
@@ -189,7 +188,7 @@ def step_mines(state: CombatState, player: Player, dt: float) -> None:
             center = mine.positions[index]
             for enemy in state.enemies:
                 if enemy.hp > 0 and center.distance_squared_to(enemy.position) <= (cfg.MINE_BLAST_RADIUS + enemy.stats.radius)**2:
-                    hit_enemy(state, enemy, mine.damage)
+                    hit_enemy(state.elapsed, enemy, mine.damage)
             state.mine_flashes.append(Explosion(center.copy(), cfg.MINE_FLASH_TIME))
             mine.exploded += 1
     state.mines = [mine for mine in state.mines if mine.exploded < len(mine.labels)]
@@ -281,9 +280,7 @@ def apply_god_contact(state: CombatState, player: Player, start: Vector2, end: V
         if impact_time(start, offset, enemy.position, radius) is None:
             continue
         limit = cfg.GOD_CONTACT_BOSS_DAMAGE if isinstance(enemy, Boss) else cfg.GOD_CONTACT_BASIC_DAMAGE
-        damage = min(enemy.hp, limit)
-        enemy.hp -= damage
-        enemy.health_visible_until = contact_at + cfg.ENEMY_HEALTH_TIME
+        hit_enemy(contact_at, enemy, limit)
         enemy.god_hit_until = contact_at + cfg.GOD_CONTACT_INTERVAL
 
 
@@ -324,13 +321,13 @@ def advance_projectiles(state: CombatState, player: Player, dt: float) -> None:
                 elif shot.can_pierce_basic and hit < second_impact:
                     following, second_impact = enemy, hit
             if target is not None:
-                hit_enemy(state, target, shot.damage)
+                hit_enemy(state.elapsed, target, shot.damage)
                 if not shot.can_pierce_basic or isinstance(target, Boss):
                     continue
                 shot.can_pierce_basic = False
                 shot.pierced_enemy = target
                 if following is not None:
-                    hit_enemy(state, following, shot.damage)
+                    hit_enemy(state.elapsed, following, shot.damage)
                     continue
 
         shot.position += offset
@@ -341,9 +338,15 @@ def advance_projectiles(state: CombatState, player: Player, dt: float) -> None:
     state.projectiles = active
 
 
-def hit_enemy(state: CombatState, target: Enemy, damage: float) -> None:
+def hit_enemy(elapsed: float, target: Enemy, damage: float) -> None:
+    if elapsed < target.supported_until:
+        damage *= cfg.SUPPORT_DAMAGE_TAKEN
     target.hp = max(0, target.hp - damage)
-    target.health_visible_until = state.elapsed + cfg.ENEMY_HEALTH_TIME
+    target.health_visible_until = elapsed + cfg.ENEMY_HEALTH_TIME
+
+
+def movement_multiplier(state: CombatState, enemy: Enemy) -> float:
+    return cfg.SUPPORT_SPEED_MULTIPLIER if state.elapsed < enemy.supported_until else 1.0
 
 
 def move_enemy(enemy: Enemy, offset: Vector2) -> None:
@@ -374,12 +377,35 @@ def separate_basics(enemies: list[Enemy], dt: float) -> None:
                 move_enemy(other, push)
 
 
+def professor_casting(state: CombatState, professor: Enemy, dt: float) -> bool:
+    professor.timer = max(0.0, professor.timer - dt)
+    warning = professor.phase == EnemyPhase.WARNING
+    if professor.timer > 0:
+        return warning
+    targets = [enemy for enemy in state.enemies
+               if enemy.kind in (EnemyKind.EXAM, EnemyKind.COMPUTER, EnemyKind.DEADLINE)
+               and enemy.hp > 0 and state.elapsed >= enemy.supported_until + cfg.SUPPORT_IMMUNITY
+               and professor.position.distance_squared_to(enemy.position) <= cfg.PROFESSOR_PULSE_RADIUS**2]
+    if warning:
+        for enemy in targets:
+            enemy.supported_until = state.elapsed + cfg.SUPPORT_DURATION
+        professor.phase = EnemyPhase.IDLE
+        professor.timer = cfg.PROFESSOR_PULSE_INTERVAL - cfg.PROFESSOR_PULSE_WARNING
+        return False
+    if targets:
+        professor.phase = EnemyPhase.WARNING
+        professor.timer = cfg.PROFESSOR_PULSE_WARNING
+        return True
+    return False
+
+
 def step_enemy(state: CombatState, enemy: Enemy, player: Player, dt: float) -> bool:
     offset = player.position - enemy.position
     distance = offset.length()
     direction = offset / distance if distance else Vector2(1, 0)
     if enemy.kind == EnemyKind.PROFESSOR:
-        move_enemy(enemy, direction * min(enemy.stats.speed * dt, distance))
+        if not professor_casting(state, enemy, dt):
+            move_enemy(enemy, direction * min(enemy.stats.speed * dt, distance))
         contact = player.radius + enemy.stats.radius
         if player.position.distance_squared_to(enemy.position) <= contact**2:
             hurt_player(state, player, enemy.damage)
@@ -405,7 +431,7 @@ def step_deadline(
         return True
 
     approach = max(0.0, distance - cfg.DEADLINE_TRIGGER_DISTANCE)
-    travel = enemy.stats.speed * dt
+    travel = enemy.stats.speed * movement_multiplier(state, enemy) * dt
     move_enemy(enemy, direction * min(travel, approach))
     if travel >= approach:
         enemy.phase = EnemyPhase.WARNING
@@ -416,7 +442,7 @@ def step_deadline(
 def step_computer(
     state: CombatState, enemy: Enemy, player: Player, direction: Vector2, distance: float, dt: float
 ) -> None:
-    travel = enemy.stats.speed * dt
+    travel = enemy.stats.speed * movement_multiplier(state, enemy) * dt
     if distance < cfg.COMPUTER_RETREAT_DISTANCE:
         move_enemy(enemy, -direction * min(travel, cfg.COMPUTER_RETREAT_DISTANCE - distance))
     elif distance > cfg.COMPUTER_APPROACH_DISTANCE:
@@ -450,12 +476,12 @@ def step_exam(
             enemy.timer = cfg.EXAM_WARNING_TIME
             enemy.dash_direction = direction
         else:
-            travel = min(cfg.EXAM_APPROACH_SPEED * dt, distance - cfg.EXAM_TRIGGER_DISTANCE)
+            travel = min(cfg.EXAM_APPROACH_SPEED * movement_multiplier(state, enemy) * dt, distance - cfg.EXAM_TRIGGER_DISTANCE)
             move_enemy(enemy, direction * travel)
         return
 
     if enemy.phase == EnemyPhase.DASHING:
-        dash_enemy(state, enemy, player, enemy.stats.speed, min(dt, enemy.timer))
+        dash_enemy(state, enemy, player, enemy.stats.speed * movement_multiplier(state, enemy), min(dt, enemy.timer))
 
     enemy.timer -= dt
     if enemy.timer <= 0:
@@ -724,6 +750,10 @@ def advance_spawns(state: CombatState, player: Player, dt: float, rng: Random) -
         state.spawn_cooldown += cfg.SPAWN_REST_TIME
     weights = list(cfg.SPAWN_OPENING_WEIGHTS) if wave.since == 0 else [stats.spawn_weight for stats in cfg.ENEMY_STATS.values()]
     kinds = tuple(cfg.ENEMY_STATS)
+    professor_index = kinds.index(EnemyKind.PROFESSOR)
+    if any(enemy.kind == EnemyKind.PROFESSOR for enemy in state.enemies) or any(
+            warning.kind == EnemyKind.PROFESSOR for warning in pending):
+        weights[professor_index] = 0
     computer_index = kinds.index(EnemyKind.COMPUTER)
     computer_limit = cfg.COMPUTER_LIMITS[len(player.pieces)]
     if state.final_attack is not None:
@@ -743,6 +773,8 @@ def advance_spawns(state: CombatState, player: Player, dt: float, rng: Random) -
         position = spawn_position(player, pending, boss_positions, cfg.ENEMY_STATS[kind].radius, anchor, rng)
         if position is not None:
             pending.append(SpawnWarning(kind, position, cfg.SPAWN_WARNING_TIME))
+            if kind == EnemyKind.PROFESSOR:
+                weights[professor_index] = 0
             computers += kind == EnemyKind.COMPUTER
             if anchor is None:
                 anchor = position

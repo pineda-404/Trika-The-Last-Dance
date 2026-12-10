@@ -183,6 +183,12 @@ def draw_world(screen: pygame.Surface, background: pygame.Surface, world: World)
             draw_player(screen, actor, combat.pencil_direction, combat.hurt_cooldown > 0, blink)
         else:
             draw_enemy(screen, actor)
+            if actor.kind == EnemyKind.PROFESSOR and actor.phase == EnemyPhase.WARNING:
+                draw_centered_text(screen, "+1", 22, CHALK, (round(actor.position.x), round(actor.position.y) - 29))
+            elif combat.elapsed < actor.supported_until:
+                x, y = actor.position + Vector2(actor.stats.radius * 0.7, -actor.stats.radius)
+                pygame.draw.lines(screen, (32, 64, 59), False, ((x-5, y), (x-1, y+4), (x+7, y-5)), 5)
+                pygame.draw.lines(screen, CHALK, False, ((x-5, y), (x-1, y+4), (x+7, y-5)), 3)
     if outcome is None:
         for warning in combat.cancelled_warnings:
             draw_cancelled_warning(screen, warning)
@@ -654,10 +660,18 @@ def threshold_tile(size: tuple[int, int], safe: bool, warning: bool) -> pygame.S
     return tile
 
 
+CHALK = (191, 250, 208)
+
+
 def draw_enemy_warning(screen: pygame.Surface, enemy: Enemy) -> None:
     if enemy.phase != EnemyPhase.WARNING:
         return
-    if enemy.kind == EnemyKind.DEADLINE:
+    if enemy.kind == EnemyKind.PROFESSOR:
+        progress = 1 - enemy.timer / cfg.PROFESSOR_PULSE_WARNING
+        radius = cfg.PROFESSOR_PULSE_RADIUS
+        pygame.draw.circle(screen, (96, 151, 127), enemy.position, radius, 1)
+        pygame.draw.circle(screen, CHALK, enemy.position, max(2, round(radius * progress)), 2)
+    elif enemy.kind == EnemyKind.DEADLINE:
         center = enemy.position
         progress = 1 - max(0.0, enemy.timer) / cfg.DEADLINE_FUSE
         glow = radial_glow(52, (255, 136, 68), 125 if int(progress * 8) % 2 else 195)

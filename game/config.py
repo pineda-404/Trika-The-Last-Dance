@@ -119,6 +119,13 @@ BASIC_HP_MULTIPLIER = 1.05
 SPAWN_RELIEF_TIME = 4.0
 SPAWN_RELIEF_RATE = 0.40
 MINIBOSS_BASIC_SPAWN_RATE = 0.60
+PROFESSOR_PULSE_RADIUS = 100
+PROFESSOR_PULSE_WARNING = 0.6
+PROFESSOR_PULSE_INTERVAL = 8.0
+SUPPORT_DURATION = 3.0
+SUPPORT_IMMUNITY = 2.0
+SUPPORT_SPEED_MULTIPLIER = 1.15
+SUPPORT_DAMAGE_TAKEN = 0.80
 COMPUTER_LIMITS = (3, 5, 6, 7)
 MINIBOSS_COMPUTER_LIMIT = 3
 FINAL_COMPUTER_LIMIT = 3
@@ -317,13 +324,13 @@ class EnemyStats:
 
 
 ENEMY_STATS = {
-    EnemyKind.PROFESSOR: EnemyStats(hp=36, damage=9, speed=78, xp=3, radius=20, spawn_weight=43),
-    EnemyKind.EXAM: EnemyStats(hp=28, damage=14, speed=230, xp=2, radius=18, spawn_weight=26),
+    EnemyKind.PROFESSOR: EnemyStats(hp=36, damage=9, speed=78, xp=3, radius=20, spawn_weight=10),
+    EnemyKind.EXAM: EnemyStats(hp=28, damage=14, speed=230, xp=2, radius=18, spawn_weight=44),
     EnemyKind.COMPUTER: EnemyStats(hp=53, damage=9, speed=70, xp=3, radius=25, spawn_weight=21),
-    EnemyKind.DEADLINE: EnemyStats(hp=32, damage=13, speed=120, xp=3, radius=21, spawn_weight=10),
+    EnemyKind.DEADLINE: EnemyStats(hp=32, damage=13, speed=120, xp=3, radius=21, spawn_weight=25),
 }
 
-SPAWN_OPENING_WEIGHTS = (49, 23, 21, 7)
+SPAWN_OPENING_WEIGHTS = (8, 47, 21, 24)
 
 BOSS_STATS = {
     BossKind.TU1: EnemyStats(hp=298, damage=18, speed=66, xp=0, radius=27, spawn_weight=0),
