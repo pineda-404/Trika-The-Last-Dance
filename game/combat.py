@@ -514,17 +514,22 @@ def step_enemy(state: CombatState, enemy: Enemy, player: Player, dt: float) -> b
 def step_deadline(
     state: CombatState, enemy: Enemy, player: Player, direction: Vector2, distance: float, dt: float
 ) -> bool:
+    multiplier = movement_multiplier(state, enemy)
     if enemy.phase == EnemyPhase.WARNING:
+        speed = cfg.DEADLINE_FUSE_SPEEDS[len(player.pieces)]
+        travel = speed * multiplier * min(dt, max(0.0, enemy.timer))
+        move_enemy(enemy, direction * min(travel, distance))
         enemy.timer -= dt
         if enemy.timer > 0:
             return False
-        if distance <= cfg.DEADLINE_BLAST_RADIUS + player.radius:
+        hit_radius = cfg.DEADLINE_BLAST_RADIUS + player.radius
+        if player.position.distance_squared_to(enemy.position) <= hit_radius**2:
             hurt_player(state, player, enemy.damage)
         state.explosions.append(Explosion(enemy.position.copy(), cfg.DEADLINE_BLAST_FLASH))
         return True
 
     approach = max(0.0, distance - cfg.DEADLINE_TRIGGER_DISTANCE)
-    travel = enemy.stats.speed * movement_multiplier(state, enemy) * dt
+    travel = enemy.stats.speed * multiplier * dt
     move_enemy(enemy, direction * min(travel, approach))
     if travel >= approach:
         enemy.phase = EnemyPhase.WARNING
@@ -538,8 +543,8 @@ def step_computer(
     travel = enemy.stats.speed * movement_multiplier(state, enemy) * dt
     if distance < cfg.COMPUTER_RETREAT_DISTANCE:
         move_enemy(enemy, -direction * min(travel, cfg.COMPUTER_RETREAT_DISTANCE - distance))
-    elif distance > cfg.COMPUTER_APPROACH_DISTANCE:
-        move_enemy(enemy, direction * min(travel, distance - cfg.COMPUTER_APPROACH_DISTANCE))
+    elif distance > cfg.COMPUTER_FIRE_DISTANCE:
+        move_enemy(enemy, direction * min(travel, distance - cfg.COMPUTER_FIRE_DISTANCE))
 
     enemy.timer = max(0.0, enemy.timer - dt)
     target_offset = player.position - enemy.position
@@ -574,13 +579,14 @@ def step_exam(
         return
 
     if enemy.phase == EnemyPhase.DASHING:
-        dash_enemy(state, enemy, player, enemy.stats.speed * movement_multiplier(state, enemy), min(dt, enemy.timer))
+        speed = cfg.EXAM_DASH_SPEEDS[len(player.pieces)]
+        dash_enemy(state, enemy, player, speed * movement_multiplier(state, enemy), min(dt, enemy.timer))
 
     enemy.timer -= dt
     if enemy.timer <= 0:
         if enemy.phase == EnemyPhase.WARNING:
             enemy.phase = EnemyPhase.DASHING
-            enemy.timer = cfg.EXAM_DASH_TIME
+            enemy.timer = cfg.EXAM_DASH_TIMES[len(player.pieces)]
         elif enemy.phase == EnemyPhase.DASHING:
             enemy.phase = EnemyPhase.RECOVERING
             enemy.timer = cfg.EXAM_RECOVERY_TIME * enemy.attack_interval_scale

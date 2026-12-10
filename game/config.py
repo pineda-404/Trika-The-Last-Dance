@@ -135,24 +135,25 @@ FINAL_COMPUTER_WEIGHT = 0.62
 
 DEADLINE_TRIGGER_DISTANCE = 92.0
 DEADLINE_FUSE = 0.8
+DEADLINE_FUSE_SPEEDS = (52.5, 57.5, 62.5, 67.5)
 DEADLINE_BLAST_RADIUS = 96
 DEADLINE_BLAST_FLASH = 0.18
 
-COMPUTER_RETREAT_DISTANCE = 170.0
-COMPUTER_APPROACH_DISTANCE = 225.0
+COMPUTER_RETREAT_DISTANCE = 285.0
 COMPUTER_FIRE_DISTANCE = 370.0
 COMPUTER_FIRE_INTERVAL = 1.78
 COMPUTER_FIRST_SHOT_DELAY = (0.22, 0.82)
 COMPUTER_PROJECTILE_LIMIT = 10
 BOSS_COMPUTER_PROJECTILE_LIMIT = 6
-COMPUTER_PROJECTILE_SPEED = 290.0
+COMPUTER_PROJECTILE_SPEED = 335.0
 COMPUTER_PROJECTILE_RANGE = 500.0
 COMPUTER_PROJECTILE_RADIUS = 7
 
 EXAM_APPROACH_SPEED = 72.0
 EXAM_TRIGGER_DISTANCE = 235.0
 EXAM_WARNING_TIME = 0.55
-EXAM_DASH_TIME = 0.95
+EXAM_DASH_SPEEDS = (290, 325, 355, 390)
+EXAM_DASH_TIMES = (0.80, 0.72, 0.66, 0.60)
 EXAM_RECOVERY_TIME = 0.65
 
 BOSS_INTRO_TIME = 2.0
@@ -330,13 +331,13 @@ class EnemyStats:
 
 
 ENEMY_STATS = {
-    EnemyKind.PROFESSOR: EnemyStats(hp=36, damage=9, speed=78, xp=3, radius=20, spawn_weight=10),
-    EnemyKind.EXAM: EnemyStats(hp=28, damage=14, speed=230, xp=2, radius=18, spawn_weight=44),
-    EnemyKind.COMPUTER: EnemyStats(hp=53, damage=9, speed=70, xp=3, radius=25, spawn_weight=21),
-    EnemyKind.DEADLINE: EnemyStats(hp=32, damage=13, speed=120, xp=3, radius=21, spawn_weight=25),
+    EnemyKind.PROFESSOR: EnemyStats(hp=36, damage=9, speed=78, xp=3, radius=20, spawn_weight=16),
+    EnemyKind.EXAM: EnemyStats(hp=28, damage=14, speed=EXAM_DASH_SPEEDS[0], xp=2, radius=18, spawn_weight=33),
+    EnemyKind.COMPUTER: EnemyStats(hp=53, damage=9, speed=70, xp=3, radius=25, spawn_weight=26),
+    EnemyKind.DEADLINE: EnemyStats(hp=32, damage=13, speed=150, xp=3, radius=21, spawn_weight=25),
 }
 
-SPAWN_OPENING_WEIGHTS = (8, 47, 21, 24)
+SPAWN_OPENING_WEIGHTS = (14, 36, 26, 24)
 
 BOSS_STATS = {
     BossKind.TU1: EnemyStats(hp=298, damage=18, speed=66, xp=0, radius=27, spawn_weight=0),
