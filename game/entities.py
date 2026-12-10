@@ -140,6 +140,10 @@ class Projectile:
     source: EnemyKind | BossKind | None = None
     can_pierce_basic: bool = False
     pierced_enemy: Enemy | None = None
+    charged: bool = False
+    chains: bool = False
+    forming: float = 0.0
+    tip_distance: float = 0.0
 
 
 @dataclass

@@ -36,11 +36,18 @@ class PixelScan:
 
 
 @dataclass
-class PencilStroke:
-    start: Vector2
+class PixelFlash:
     end: Vector2
     expires: float
-    bold: bool
+    start: Vector2 | None = None
+
+
+@dataclass
+class PixelChain:
+    position: Vector2
+    victims: list[Enemy]
+    damage: float
+    next_jump: float
 
 
 @dataclass
@@ -53,7 +60,8 @@ class CombatState:
     elapsed: float = 0.0
     spawn_cooldown: float = cfg.SPAWN_OPENING_DELAY
     pencil_count: int = 0
-    strokes: list[PencilStroke] = field(default_factory=list)
+    chains: list[PixelChain] = field(default_factory=list)
+    flashes: list[PixelFlash] = field(default_factory=list)
     pencil_cooldown: float = 0.0
     hurt_cooldown: float = 0.0
     pencil_direction: Vector2 = field(default_factory=lambda: Vector2(1, 0))
@@ -155,17 +163,18 @@ def step_mouse(state: CombatState, player: Player) -> None:
 
 
 def step_pencil(state: CombatState, player: Player, dt: float) -> None:
-    state.strokes = [stroke for stroke in state.strokes if stroke.expires > state.elapsed]
+    state.flashes = [flash for flash in state.flashes if flash.expires > state.elapsed]
+    advance_pixel_chains(state)
     state.pencil_cooldown = max(0, state.pencil_cooldown - dt)
     if state.pencil_cooldown:
         return
     origin = player.position
     target = min((enemy for enemy in state.enemies if enemy.hp > 0),
                  key=lambda enemy: origin.distance_squared_to(enemy.position), default=None)
-    underline = state.pencil_count == 2
+    charged = state.pencil_count == 2
     reach = cfg.PENCIL_RANGE * player.range_multiplier
-    if underline:
-        reach *= cfg.PENCIL_UNDERLINE_REACH
+    if charged:
+        reach *= cfg.CHARGED_PIXEL_REACH
     if target is None or origin.distance_squared_to(target.position) > reach**2:
         return
     offset = target.position - origin
@@ -174,34 +183,46 @@ def step_pencil(state: CombatState, player: Player, dt: float) -> None:
     state.pencil_cooldown = cfg.PENCIL_INTERVAL / player.fire_rate_multiplier
     state.pencil_count = (state.pencil_count + 1) % 3
     damage = cfg.PENCIL_DAMAGE * player.damage_multiplier
-    apply_pencil_stroke(state, origin, aim, reach, damage, underline)
-    if underline and ArmorPiece.HELMET in player.pieces:
-        diagonal = aim.rotate(64)
-        half = cfg.PENCIL_CROSS_HALF_LENGTH
-        apply_pencil_stroke(state, target.position - diagonal * half, diagonal, 2 * half,
-                           damage, True, from_hand=False)
-    for angle in (-cfg.PENCIL_SPREAD_DEGREES, cfg.PENCIL_SPREAD_DEGREES)[:player.extra_projectiles]:
-        apply_pencil_stroke(state, origin, aim.rotate(angle), cfg.PENCIL_RANGE * player.range_multiplier,
-                           damage * cfg.EXTRA_PROJECTILE_DAMAGE, False)
+    angles = (0, -cfg.PENCIL_SPREAD_DEGREES, cfg.PENCIL_SPREAD_DEGREES)
+    for index, angle in enumerate(angles[:1 + player.extra_projectiles]):
+        direction = aim.rotate(angle)
+        powered = charged and index == 0
+        chains = powered and ArmorPiece.HELMET in player.pieces
+        tip_distance = min(37, offset.length())
+        state.projectiles.append(Projectile(
+            position=origin + direction * tip_distance,
+            velocity=direction * cfg.PENCIL_PROJECTILE_SPEED,
+            radius=cfg.PENCIL_PROJECTILE_RADIUS,
+            remaining_range=(reach if powered else cfg.PENCIL_RANGE * player.range_multiplier) - tip_distance,
+            damage=damage if index == 0 else damage * cfg.EXTRA_PROJECTILE_DAMAGE,
+            forming=cfg.PIXEL_FORM_TIME, tip_distance=tip_distance,
+            charged=powered, chains=chains, can_pierce_basic=powered and not chains,
+        ))
 
 
-def apply_pencil_stroke(state, origin, direction, reach, damage, piercing, from_hand=True):
-    offset = direction * reach
-    hits = []
-    for enemy in state.enemies:
-        if enemy.hp > 0:
-            time = impact_time(origin, offset, enemy.position, enemy.stats.radius + cfg.PENCIL_PROJECTILE_RADIUS)
-            if time is not None:
-                hits.append((time, enemy))
-    if hits and not piercing:
-        first = min(hits, key=lambda pair: pair[0])
-        hits = [first]
-        reach = reach * first[0]
-    for _, enemy in hits:
-        hit_enemy(state.elapsed, enemy, damage)
-    start = origin + direction * min(37, reach) if from_hand else origin.copy()
-    state.strokes.append(PencilStroke(start, origin + direction * reach,
-                                      state.elapsed + cfg.PENCIL_STROKE_TIME, piercing))
+def jump_target(state, position, victims):
+    nearby = (enemy for enemy in state.enemies if enemy.hp > 0
+              and all(enemy is not victim for victim in victims)
+              and position.distance_squared_to(enemy.position) <= cfg.PIXEL_JUMP_RANGE**2)
+    return min(nearby, key=lambda enemy: position.distance_squared_to(enemy.position), default=None)
+
+
+def advance_pixel_chains(state):
+    active = []
+    for chain in state.chains:
+        if state.elapsed >= chain.next_jump:
+            enemy = jump_target(state, chain.position, chain.victims)
+            if enemy is None:
+                continue
+            hit_enemy(state.elapsed, enemy, chain.damage)
+            end = enemy.position.copy()
+            state.flashes.append(PixelFlash(end, state.elapsed + cfg.PIXEL_FLASH_TIME, chain.position))
+            chain.position = end
+            chain.victims.append(enemy)
+            chain.next_jump = state.elapsed + cfg.PIXEL_JUMP_DELAY
+        if len(chain.victims) < 3:
+            active.append(chain)
+    state.chains = active
 
 
 def step_weapons(state: CombatState, player: Player, dt: float) -> None:
@@ -337,7 +358,16 @@ def apply_god_contact(state: CombatState, player: Player, start: Vector2, end: V
 def advance_projectiles(state: CombatState, player: Player, dt: float) -> None:
     active = []
     for shot in state.projectiles:
-        offset = shot.velocity * dt
+        travel_time = dt
+        if shot.forming > 0:
+            shot.position = player.position + shot.velocity.normalize() * shot.tip_distance
+            held = min(dt, shot.forming)
+            shot.forming -= held
+            travel_time -= held
+            if travel_time <= 0:
+                active.append(shot)
+                continue
+        offset = shot.velocity * travel_time
         distance = offset.length()
         if distance > shot.remaining_range:
             offset *= shot.remaining_range / distance
@@ -371,13 +401,26 @@ def advance_projectiles(state: CombatState, player: Player, dt: float) -> None:
                 elif shot.can_pierce_basic and hit < second_impact:
                     following, second_impact = enemy, hit
             if target is not None:
-                hit_enemy(state.elapsed, target, shot.damage)
-                if not shot.can_pierce_basic or isinstance(target, Boss):
+                damage = shot.damage
+                if shot.weapon == WeaponKind.PENCIL:
+                    state.flashes.append(PixelFlash(shot.position + offset * first_impact,
+                                                    state.elapsed + cfg.PIXEL_FLASH_TIME))
+                    if shot.chains:
+                        if jump_target(state, target.position, [target]) is None:
+                            damage *= cfg.LONE_PIXEL_DAMAGE_MULTIPLIER
+                        else:
+                            state.chains.append(PixelChain(target.position.copy(), [target], damage,
+                                                           state.elapsed + cfg.PIXEL_JUMP_DELAY))
+                hit_enemy(state.elapsed, target, damage)
+                if not shot.can_pierce_basic or (isinstance(target, Boss) and not shot.charged):
                     continue
                 shot.can_pierce_basic = False
                 shot.pierced_enemy = target
                 if following is not None:
                     hit_enemy(state.elapsed, following, shot.damage)
+                    if shot.charged:
+                        state.flashes.append(PixelFlash(shot.position + offset * second_impact,
+                                                        state.elapsed + cfg.PIXEL_FLASH_TIME))
                     continue
 
         shot.position += offset
