@@ -25,6 +25,7 @@ class NetworkVariant(Enum):
     MEDIUM = "Mediana"
     DOUBLE = "Doble"
     LARGE = "Grande"
+    GIANT = "Gigante"
 
 
 PARTIAL = (FinalPattern.RGB, FinalPattern.GRID)
@@ -33,7 +34,7 @@ CLAW_MARKS = ((-45, -25, 20), (-16, -51, 22), (18, -52, 21), (48, -29, 18), (0, 
 DIFFUSION_WARNING = 1.6
 LASER_WIDTH = 10
 CHANNELS = tuple(RGBChannel)
-NETWORK_VARIANTS = tuple(NetworkVariant)
+NETWORK_VARIANTS = (NetworkVariant.MEDIUM, NetworkVariant.DOUBLE, NetworkVariant.LARGE)
 NetworkSegment = tuple[Vector2, Vector2]
 NetworkColumns = tuple[tuple[Vector2, ...], ...]
 
@@ -61,7 +62,6 @@ class FinalAttack:
     network_batch: NetworkBatch | None = None
     network_fade: float = 0.0
     enraged: bool = False
-    announcing_final: bool = False
 
     @property
     def nodes(self) -> tuple[Vector2, ...]:
@@ -92,12 +92,12 @@ def step_final_attack(
     attack: FinalAttack, boss: Boss, player: Player, projectiles: list[Projectile], dt: float, rng: Random,
 ) -> bool:
     """Avanza el patrón y devuelve si el jugador toca un peligro persistente."""
-    if (attack.phase == AttackPhase.REST and not attack.enraged
-            and boss.hp <= boss.max_hp * cfg.FINAL_ENRAGE_HP_FRACTION):
+    if not attack.enraged and boss.hp <= boss.max_hp * cfg.FINAL_ENRAGE_HP_FRACTION:
         attack.enraged = True
-        attack.announcing_final = True
         attack.pattern = FinalPattern.NETWORK
-        attack.remaining = 1.1
+        clear_rgb_projectiles(projectiles)
+        begin_warning(attack, player, rng, giant=True)
+        return False
 
     attack.remaining -= dt
     attack.network_fade = max(0.0, attack.network_fade - dt)
@@ -161,20 +161,31 @@ def laser_segments(attack: FinalAttack, boss: Boss):
     return segments
 
 
-def begin_warning(attack: FinalAttack, player: Player, rng: Random) -> None:
+def begin_warning(attack: FinalAttack, player: Player, rng: Random, *, giant: bool = False) -> None:
     attack.phase = AttackPhase.WARNING
-    attack.announcing_final = False
     if attack.pattern == FinalPattern.NETWORK:
         # El diseño del diagrama no altera las tiradas posteriores de combate.
         layout_rng = Random(rng.random())
-        attack.network_variant, attack.networks = build_network(player, layout_rng)
+        if giant:
+            attack.network_variant = NetworkVariant.GIANT
+            attack.networks = (arena_network(player),)
+        else:
+            attack.network_variant, attack.networks = build_network(player, layout_rng)
         attack.network_segments = tuple(segment for network in attack.networks for layer in range(2)
                                         for segment in layer_connections(network, layer))
-        attack.network_schedule = tuple(
-            NetworkBatch(region, layer, tuple(layout_rng.sample(layer_connections(network, layer),
-                                                               4 if attack.network_variant == NetworkVariant.LARGE else 3)))
-            for layer in range(2) for region, network in enumerate(attack.networks)
-        )
+        if giant:
+            # Cada pulso anuncia conexiones en ambas mitades del campo.
+            attack.network_schedule = tuple(
+                NetworkBatch(0, layer, tuple(segment for half in range(2)
+                                             for segment in layout_rng.sample(layer_connections(attack.networks[0], half), 3)))
+                for layer in (0, 1, 0)
+            )
+        else:
+            attack.network_schedule = tuple(
+                NetworkBatch(region, layer, tuple(layout_rng.sample(layer_connections(network, layer),
+                                                                   4 if attack.network_variant == NetworkVariant.LARGE else 3)))
+                for layer in range(2) for region, network in enumerate(attack.networks)
+            )
         attack.network_stage = 0
         attack.network_fade = 0.0
         warn_network_stage(attack, player)
@@ -196,6 +207,17 @@ def network_columns(center: Vector2, size: tuple[int, int], large: bool = False)
                        for index in range(count)) for column, count in enumerate(counts))
 
 
+def arena_network(player: Player) -> NetworkColumns:
+    top, bottom = cfg.PLAYFIELD_TOP, cfg.PLAYFIELD_BOTTOM
+    rows = [top + i * (bottom - top) / 4 for i in range(5)]
+    # Un recorrido horizontal cruza la posición inicial incluso junto a un borde.
+    if all(abs(y - player.position.y) > player.radius for y in rows):
+        rows.append(player.position.y)
+        rows.sort()
+    return tuple(tuple(Vector2(x, y) for y in rows) for x in
+                 (cfg.PLAYFIELD_LEFT, (cfg.PLAYFIELD_LEFT + cfg.PLAYFIELD_RIGHT) / 2, cfg.PLAYFIELD_RIGHT))
+
+
 def layer_connections(network: NetworkColumns, layer: int) -> tuple[NetworkSegment, ...]:
     return tuple((start, end) for start in network[layer] for end in network[layer + 1])
 
@@ -208,7 +230,12 @@ def warn_network_stage(attack: FinalAttack, player: Player) -> None:
     planned = attack.network_schedule[attack.network_stage]
     warning = network_warning_duration(attack.network_stage)
     segments = ()
-    for segment in planned.segments:
+    candidates = planned.segments
+    if attack.network_variant == NetworkVariant.GIANT:
+        nearest = min(attack.network_segments,
+                      key=lambda pair: distance_to_segment_squared(player.position, *pair))
+        candidates = (nearest, *(segment for segment in candidates if segment != nearest))
+    for segment in candidates:
         candidate = (*segments, segment)
         if reachable_network_clearance(player, candidate, warning):
             segments = candidate

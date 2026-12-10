@@ -10,7 +10,7 @@ from game.combat import mouse_positions
 from game.config import ARENA_HEIGHT, ARENA_SIZE, ARENA_WIDTH, BossKind, EnemyKind, WeaponKind
 from game.entities import ArmorPiece, Boss, Enemy, EnemyPhase, FeedbackKind, FloatingNumber, MineGroup, Player, Projectile
 from game.entities import RGBChannel, SpawnWarning
-from game.final_boss import CHANNELS, AttackPhase, FinalAttack, FinalPattern
+from game.final_boss import CHANNELS, AttackPhase, FinalAttack, FinalPattern, NetworkVariant
 from game.final_boss import DIFFUSION_WARNING, LASER_WIDTH, claw_marks, grid_cell, grid_cells, laser_segments
 from game.progression import ProgressionState, TokenBrand, Upgrade
 from game.world import Outcome, World
@@ -204,24 +204,22 @@ def draw_world(screen: pygame.Surface, background: pygame.Surface, world: World)
     for shot in combat.projectiles:
         draw_projectile(screen, shot)
     for enemy in combat.enemies:
-        if isinstance(enemy, Boss) and enemy.kind != BossKind.FINAL:
-            height = round(enemy.stats.radius * (2 * BOSS_VISUAL_SCALE[enemy.kind] - 1))
+        if isinstance(enemy, Boss):
+            height = 2 * round(enemy.stats.radius * BOSS_VISUAL_SCALE.get(enemy.kind, 1.0)) - enemy.stats.radius
             draw_boss_health(screen, enemy, round(enemy.position.x), round(enemy.position.y) - height)
-            if outcome is None and combat.elapsed - enemy.spawned_at < cfg.MINIBOSS_INTRO_TIME:
-                name, color = BOSS_LOOK[enemy.kind]
-                title = text_sprite(f"¡Apareció {name}!", 29, (250, 242, 224))
+            if outcome is None and combat.elapsed - enemy.spawned_at < cfg.BOSS_INTRO_TIME:
+                name = BOSS_LOOK[enemy.kind][0]
+                title = text_sprite(f"¡Apareció {name}!", 29, (255, 134, 134))
                 rect = title.get_rect(midtop=(screen.get_width() // 2, 43))
                 frame = rect.inflate(24, 10)
                 pygame.draw.rect(screen, (27, 32, 43), frame, border_radius=6)
-                pygame.draw.rect(screen, color, frame, 2, border_radius=6)
+                pygame.draw.rect(screen, (177, 65, 72), frame, 1, border_radius=6)
                 screen.blit(title, rect)
     for number in combat.feedback:
         draw_number(screen, number)
     if world.final_burst_position is not None:
         draw_final_burst(screen, world.final_burst_position, world.final_burst_remaining)
     draw_centered_text(screen, BACKGROUNDS[world.phase][1], 27, (236, 234, 225), (640, 23))
-    if final_boss is not None and combat.final_attack is not None:
-        draw_final_health(screen, final_boss, combat.final_attack)
     if world.reward_remaining > 0 and world.last_reward is not None:
         draw_reward(screen, world.last_reward, world.player.tiger_form)
     if outcome is None:
@@ -539,9 +537,13 @@ def draw_neural_network(screen: pygame.Surface, attack: FinalAttack) -> None:
     warning = attack.phase == AttackPhase.WARNING
     lit_column = batch.layer if warning else batch.layer + 1
     color = NETWORK_COLORS[batch.layer + 1]
+    giant = attack.network_variant == NetworkVariant.GIANT
+    background_alpha = 42 if giant else 95
     for start, end in attack.network_segments:
-        pygame.draw.line(layer, (143, 162, 191, 95), start, end, 2)
+        pygame.draw.line(layer, (143, 162, 191, background_alpha), start, end, 2)
     for index, (start, end) in enumerate(batch.segments):
+        if giant:
+            color = NETWORK_COLORS[1 if start.x == cfg.PLAYFIELD_LEFT else 2]
         if warning:
             draw_dashed_line(layer, (*color, 215), start, end)
             pulse = start.lerp(end, min(1.0, max(0.0, (progress - index * 0.035) / 0.80)))
@@ -551,12 +553,14 @@ def draw_neural_network(screen: pygame.Surface, attack: FinalAttack) -> None:
             pulse = start.lerp(end, (progress * 1.55 + index * 0.18) % 1)
         pygame.draw.circle(layer, (255, 244, 237, 250), pulse, 4)
 
-    outputs = [end for _, end in batch.segments] if batch.layer == 1 else []
+    outputs = [end for _, end in batch.segments] if giant or batch.layer == 1 else []
     for region, columns in enumerate(attack.networks):
         for column_index, column in enumerate(columns):
             tint = NETWORK_COLORS[column_index]
             lit = region == batch.region and column_index == lit_column
             for node in column:
+                if giant:
+                    lit = any(node == pair[0 if warning else 1] for pair in batch.segments)
                 pygame.draw.circle(layer, (*tint, 65 if lit else 33), node, 16)
                 pygame.draw.circle(layer, (31, 40, 60, 230 if lit else 185), node, 11)
                 pygame.draw.circle(layer, (*tint, 245 if lit else 169), node, 10, 0 if lit else 2)
@@ -909,32 +913,6 @@ def draw_boss_health(screen: pygame.Surface, boss: Boss, x: int, y: int) -> None
     bar.midbottom = (x, y - 5)
     bar.clamp_ip(screen.get_rect())
     draw_meter(screen, bar, boss.hp / boss.max_hp, color)
-
-
-def draw_final_health(screen: pygame.Surface, boss: Boss, attack: FinalAttack) -> None:
-    frame = pygame.Rect(437, 36, 406, 65)
-    bar_color = (255, 105, 111) if attack.enraged else (239, 183, 97)
-    pygame.draw.rect(screen, (28, 31, 43), frame, border_radius=9)
-    pygame.draw.rect(screen, bar_color, frame, 1, border_radius=9)
-    draw_centered_text(screen, f"Profesor Final  ·  {ceil(boss.hp)}/{ceil(boss.max_hp)} HP", 24,
-                       (250, 232, 188), (640, 50))
-    bar = pygame.Rect(452, 62, 376, 8)
-    draw_meter(screen, bar, boss.hp / boss.max_hp, bar_color)
-    if attack.phase == AttackPhase.REST:
-        caption = f"Pausa · sigue {attack.pattern.value}"
-    elif attack.pattern == FinalPattern.NETWORK and attack.network_batch is not None:
-        destination = NETWORK_LABELS[attack.network_batch.layer + 1].capitalize()
-        variant = attack.network_variant.value.lower()
-        caption = f"Red neuronal {variant} · {'Aviso hacia ' if attack.phase == AttackPhase.WARNING else ''}{destination}"
-    elif attack.phase == AttackPhase.WARNING:
-        caption = f"Aviso · {attack.pattern.value}"
-    else:
-        caption = attack.pattern.value
-    if attack.enraged:
-        caption = ("Ahora viene el final" if attack.announcing_final else f"Final · {caption}")
-    else:
-        caption = f"Parcial · {caption}"
-    draw_centered_text(screen, caption, 20, (232, 223, 217), (640, 84))
 
 
 def draw_projectile(screen: pygame.Surface, shot: Projectile) -> None:
