@@ -183,7 +183,11 @@ def draw_world(screen: pygame.Surface, background: pygame.Surface, world: World)
             heal = next((n for n in reversed(combat.feedback) if n.kind == FeedbackKind.HEAL), None)
             if heal is not None:
                 draw_heal_flash(screen, actor, heal.remaining)
-            draw_player(screen, actor, combat.pencil_direction, combat.hurt_cooldown > 0, blink)
+            angle = 0
+            if combat.strokes:
+                remaining = (combat.strokes[0].expires - combat.elapsed) / cfg.PENCIL_STROKE_TIME
+                angle = -12 * sin(remaining * 3.14159)
+            draw_player(screen, actor, combat.pencil_direction.rotate(angle), combat.hurt_cooldown > 0, blink)
         else:
             draw_enemy(screen, actor)
             if actor.kind == EnemyKind.PROFESSOR and actor.phase == EnemyPhase.WARNING:
@@ -204,6 +208,12 @@ def draw_world(screen: pygame.Surface, background: pygame.Surface, world: World)
         pygame.draw.rect(screen, (44, 48, 65), body, border_radius=7)
         pygame.draw.rect(screen, (239, 210, 149), body, 2, border_radius=7)
         pygame.draw.line(screen, (113, 229, 221), tip - Vector2(0, 6), tip - Vector2(0, 1), 3)
+    for stroke in combat.strokes:
+        remaining = (stroke.expires - combat.elapsed) / cfg.PENCIL_STROKE_TIME
+        width = max(1, round((4 if stroke.bold else 2) * remaining))
+        pygame.draw.line(screen, (234, 220, 184), stroke.start, stroke.end, width + 2)
+        pygame.draw.line(screen, (68, 58, 68), stroke.start, stroke.end, width)
+        pygame.draw.circle(screen, (77, 62, 67), stroke.end, width + 1)
     for shot in combat.projectiles:
         draw_projectile(screen, shot)
     for enemy in combat.enemies:

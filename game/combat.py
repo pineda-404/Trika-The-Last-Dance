@@ -36,6 +36,14 @@ class PixelScan:
 
 
 @dataclass
+class PencilStroke:
+    start: Vector2
+    end: Vector2
+    expires: float
+    bold: bool
+
+
+@dataclass
 class CombatState:
     course_attack: CourseAttack | None = None
     enemies: list[Enemy] = field(default_factory=list)
@@ -44,6 +52,8 @@ class CombatState:
     explosions: list[Explosion] = field(default_factory=list)
     elapsed: float = 0.0
     spawn_cooldown: float = cfg.SPAWN_OPENING_DELAY
+    pencil_count: int = 0
+    strokes: list[PencilStroke] = field(default_factory=list)
     pencil_cooldown: float = 0.0
     hurt_cooldown: float = 0.0
     pencil_direction: Vector2 = field(default_factory=lambda: Vector2(1, 0))
@@ -84,6 +94,7 @@ def step_combat(state: CombatState, player: Player, dt: float, rng: Random) -> l
     step_mines(state, player, dt)
     advance_projectiles(state, player, dt)
     advance_damage_zones(state, player, dt)
+    step_pencil(state, player, dt)
     defeats = []
     survivors = []
     for enemy in state.enemies:
@@ -143,12 +154,59 @@ def step_mouse(state: CombatState, player: Player) -> None:
             enemy.mouse_hit_until = state.elapsed + cfg.MOUSE_HIT_INTERVAL
 
 
+def step_pencil(state: CombatState, player: Player, dt: float) -> None:
+    state.strokes = [stroke for stroke in state.strokes if stroke.expires > state.elapsed]
+    state.pencil_cooldown = max(0, state.pencil_cooldown - dt)
+    if state.pencil_cooldown:
+        return
+    origin = player.position
+    target = min((enemy for enemy in state.enemies if enemy.hp > 0),
+                 key=lambda enemy: origin.distance_squared_to(enemy.position), default=None)
+    underline = state.pencil_count == 2
+    reach = cfg.PENCIL_RANGE * player.range_multiplier
+    if underline:
+        reach *= cfg.PENCIL_UNDERLINE_REACH
+    if target is None or origin.distance_squared_to(target.position) > reach**2:
+        return
+    offset = target.position - origin
+    aim = offset.normalize() if offset else state.pencil_direction
+    state.pencil_direction = aim
+    state.pencil_cooldown = cfg.PENCIL_INTERVAL / player.fire_rate_multiplier
+    state.pencil_count = (state.pencil_count + 1) % 3
+    damage = cfg.PENCIL_DAMAGE * player.damage_multiplier
+    apply_pencil_stroke(state, origin, aim, reach, damage, underline)
+    if underline and ArmorPiece.HELMET in player.pieces:
+        diagonal = aim.rotate(64)
+        half = cfg.PENCIL_CROSS_HALF_LENGTH
+        apply_pencil_stroke(state, target.position - diagonal * half, diagonal, 2 * half,
+                           damage, True, from_hand=False)
+    for angle in (-cfg.PENCIL_SPREAD_DEGREES, cfg.PENCIL_SPREAD_DEGREES)[:player.extra_projectiles]:
+        apply_pencil_stroke(state, origin, aim.rotate(angle), cfg.PENCIL_RANGE * player.range_multiplier,
+                           damage * cfg.EXTRA_PROJECTILE_DAMAGE, False)
+
+
+def apply_pencil_stroke(state, origin, direction, reach, damage, piercing, from_hand=True):
+    offset = direction * reach
+    hits = []
+    for enemy in state.enemies:
+        if enemy.hp > 0:
+            time = impact_time(origin, offset, enemy.position, enemy.stats.radius + cfg.PENCIL_PROJECTILE_RADIUS)
+            if time is not None:
+                hits.append((time, enemy))
+    if hits and not piercing:
+        first = min(hits, key=lambda pair: pair[0])
+        hits = [first]
+        reach = reach * first[0]
+    for _, enemy in hits:
+        hit_enemy(state.elapsed, enemy, damage)
+    start = origin + direction * min(37, reach) if from_hand else origin.copy()
+    state.strokes.append(PencilStroke(start, origin + direction * reach,
+                                      state.elapsed + cfg.PENCIL_STROKE_TIME, piercing))
+
+
 def step_weapons(state: CombatState, player: Player, dt: float) -> None:
     targets = [(player.position.distance_squared_to(enemy.position), enemy) for enemy in state.enemies]
     targets.sort(key=lambda target: target[0])
-    state.pencil_cooldown, state.pencil_direction = step_weapon(
-        state, player, targets, dt, WeaponKind.PENCIL, state.pencil_cooldown, state.pencil_direction
-    )
     if player.tiger_form:
         state.tiger_cooldown, _ = step_weapon(
             state, player, targets, dt, WeaponKind.TIGER, state.tiger_cooldown, state.pencil_direction
@@ -218,22 +276,11 @@ def step_weapon(
     if cooldown > 0:
         return cooldown, aim
 
-    bank = min(player.extra_projectiles, cfg.UPGRADE_LIMITS[Upgrade.QUESTION_BANK])
-    extras = bank if weapon == WeaponKind.PENCIL else 0
-    for index in range(1 + extras):
-        primary = index == extras // 2
-        angle = 0 if primary else (index - extras / 2) * cfg.PENCIL_SPREAD_DEGREES
-        direction = aim.rotate(angle)
-        damage_multiplier = player.damage_multiplier if primary else player.damage_multiplier * cfg.EXTRA_PROJECTILE_DAMAGE
-        state.projectiles.append(Projectile(
-            position=player.position.copy(),
-            velocity=direction * stats.speed,
-            damage=stats.damage * damage_multiplier,
-            radius=stats.radius,
-            remaining_range=reach,
-            weapon=weapon,
-            can_pierce_basic=final_target is not None,
-        ))
+    state.projectiles.append(Projectile(
+        position=player.position.copy(), velocity=aim * stats.speed,
+        damage=stats.damage * player.damage_multiplier, radius=stats.radius,
+        remaining_range=reach, weapon=weapon, can_pierce_basic=final_target is not None,
+    ))
     return stats.interval / player.fire_rate_multiplier, aim
 
 
