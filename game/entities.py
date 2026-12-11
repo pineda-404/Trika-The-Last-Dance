@@ -51,7 +51,22 @@ class Player:
     god_remaining: float = 0.0
     god_origin: Vector2 | None = None
     god_travel: Vector2 = field(default_factory=Vector2)
+    pencil_left: bool = False
     facing: Vector2 = field(default_factory=lambda: Vector2(1, 0))
+
+    @property
+    def pencil_hand(self) -> Vector2:
+        # Puño del sprite, medido desde el centro lógico del personaje.
+        x, y = (21, -19) if self.tiger_form else (10, 10)
+        return self.position + Vector2(-x if self.pencil_left else x, y)
+
+    @property
+    def mouse_hand(self) -> Vector2:
+        x, y = (-3, -10) if self.tiger_form else (-9, 11)
+        return self.position + Vector2(-x if self.pencil_left else x, y)
+
+    def pencil_tip(self, aim: Vector2) -> Vector2:
+        return self.pencil_hand + aim * 18
 
     @property
     def movement_speed(self) -> float:
@@ -117,6 +132,7 @@ class Boss(Enemy):
     course_index: int = 0
     legacy_until: float = 0.0
     giant_started: bool = False
+    pixel_volley: int = 0
     dash_leg: int = 1
     spawned_at: float = 0.0
 
@@ -143,7 +159,6 @@ class Projectile:
     charged: bool = False
     chains: bool = False
     forming: float = 0.0
-    tip_distance: float = 0.0
 
 
 @dataclass

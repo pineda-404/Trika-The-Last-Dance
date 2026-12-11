@@ -51,6 +51,13 @@ class PixelChain:
 
 
 @dataclass
+class EnemyDissolve:
+    kind: EnemyKind
+    position: Vector2
+    expires: float
+
+
+@dataclass
 class CombatState:
     course_attack: CourseAttack | None = None
     enemies: list[Enemy] = field(default_factory=list)
@@ -78,6 +85,7 @@ class CombatState:
     tu1_beam: DirectionalBeam | None = None
     pixel_scan: PixelScan | None = None
     feedback: list[FloatingNumber] = field(default_factory=list)
+    dissolves: list[EnemyDissolve] = field(default_factory=list)
     cancelled_warnings: list[SpawnWarning] = field(default_factory=list)
     spawn_wave: int = 0
     spawns_activated: int = 0
@@ -87,6 +95,7 @@ class CombatState:
 def step_combat(state: CombatState, player: Player, dt: float, rng: Random) -> list[EnemyDefeat]:
     state.elapsed += dt
     state.hurt_cooldown = max(0.0, state.hurt_cooldown - dt)
+    state.dissolves = [event for event in state.dissolves if event.expires > state.elapsed]
     state.boss_defeats.clear()
     state.tu2_defeat_position = None
     state.final_defeat_position = None
@@ -118,6 +127,7 @@ def step_combat(state: CombatState, player: Player, dt: float, rng: Random) -> l
                     state.spawn_relief = cfg.SPAWN_RELIEF_TIME
                     if enemy.kind == BossKind.TU1:
                         state.tu1_beam = None
+                        state.projectiles = [p for p in state.projectiles if p.source != BossKind.TU1]
                     elif enemy.kind == BossKind.TU2:
                         state.tu2_defeat_position = enemy.position.copy()
                     elif enemy.kind == BossKind.TU3:
@@ -128,6 +138,8 @@ def step_combat(state: CombatState, player: Player, dt: float, rng: Random) -> l
             continue
         credited = enemy.hp <= 0
         if credited or step_enemy(state, enemy, player, dt):
+            if credited:
+                state.dissolves.append(EnemyDissolve(enemy.kind, enemy.position.copy(), state.elapsed + cfg.DISSOLVE_TIME))
             defeats.append(EnemyDefeat(enemy.position.copy(), enemy.stats.xp, credited))
         else:
             survivors.append(enemy)
@@ -176,9 +188,16 @@ def step_pencil(state: CombatState, player: Player, dt: float) -> None:
     if charged:
         reach *= cfg.CHARGED_PIXEL_REACH
     if target is None or origin.distance_squared_to(target.position) > reach**2:
+        state.pencil_direction = player.facing.copy()
+        if player.facing.x:
+            player.pencil_left = player.facing.x < 0
         return
-    offset = target.position - origin
+    side = target.position.x - origin.x
+    if abs(side) > 2:
+        player.pencil_left = side < 0
+    offset = target.position - player.pencil_hand
     aim = offset.normalize() if offset else state.pencil_direction
+    tip = player.pencil_tip(aim)
     state.pencil_direction = aim
     state.pencil_cooldown = cfg.PENCIL_INTERVAL / player.fire_rate_multiplier
     state.pencil_count = (state.pencil_count + 1) % 3
@@ -188,14 +207,13 @@ def step_pencil(state: CombatState, player: Player, dt: float) -> None:
         direction = aim.rotate(angle)
         powered = charged and index == 0
         chains = powered and ArmorPiece.HELMET in player.pieces
-        tip_distance = min(37, offset.length())
         state.projectiles.append(Projectile(
-            position=origin + direction * tip_distance,
+            position=tip.copy(),
             velocity=direction * cfg.PENCIL_PROJECTILE_SPEED,
             radius=cfg.PENCIL_PROJECTILE_RADIUS,
-            remaining_range=(reach if powered else cfg.PENCIL_RANGE * player.range_multiplier) - tip_distance,
+            remaining_range=(reach if powered else cfg.PENCIL_RANGE * player.range_multiplier) - origin.distance_to(tip),
             damage=damage if index == 0 else damage * cfg.EXTRA_PROJECTILE_DAMAGE,
-            forming=cfg.PIXEL_FORM_TIME, tip_distance=tip_distance,
+            forming=cfg.PIXEL_FORM_TIME,
             charged=powered, chains=chains, can_pierce_basic=powered and not chains,
         ))
 
@@ -360,7 +378,7 @@ def advance_projectiles(state: CombatState, player: Player, dt: float) -> None:
     for shot in state.projectiles:
         travel_time = dt
         if shot.forming > 0:
-            shot.position = player.position + shot.velocity.normalize() * shot.tip_distance
+            shot.position = player.pencil_tip(state.pencil_direction)
             held = min(dt, shot.forming)
             shot.forming -= held
             travel_time -= held
@@ -602,14 +620,6 @@ def dash_enemy(state: CombatState, enemy: Enemy, player: Player, speed: float, d
         hurt_player(state, player, enemy.damage)
 
 
-def fire_boss_shot(state: CombatState, boss: Boss, direction: Vector2, speed: float,
-                  origin: Vector2 | None = None) -> None:
-    state.projectiles.append(Projectile(
-        boss.position.copy() if origin is None else origin, direction * speed, boss.stats.damage, cfg.BOSS_SHOT_RADIUS,
-        cfg.BOSS_SHOT_RANGE, hostile=True, source=boss.kind,
-    ))
-
-
 def move_course_boss(boss: Boss, player: Player, attack: CourseAttack, dt: float) -> None:
     # Las zonas ya anunciadas permanecen fijas en el mundo.
     if attack.pattern == CoursePattern.RASTER and attack.age < attack.warning:
@@ -664,7 +674,7 @@ def step_boss(state: CombatState, boss: Boss, player: Player, dt: float, rng: Ra
         return
     sequence = MINI_COURSE[boss.kind]
     if boss.legacy_until:
-        if (state.elapsed < boss.legacy_until or state.tu1_beam or state.pixel_scan
+        if (state.elapsed < boss.legacy_until
                 or boss.phase in (EnemyPhase.WARNING, EnemyPhase.DASHING)):
             step_original_miniboss(state, boss, player, dt)
             return
@@ -682,7 +692,7 @@ def advance_course(state, boss, player, dt):
     if tick_course_attack(state, attack, player, dt):
         state.course_attack = None
         boss.shot_timer = 0.65
-        if boss.kind in MINI_COURSE and boss.course_index % len(MINI_COURSE[boss.kind]) == 0:
+        if boss.kind in (BossKind.TU1, BossKind.TU2) and boss.course_index % len(MINI_COURSE[boss.kind]) == 0:
             boss.legacy_until = state.elapsed + 6
 
 
@@ -750,111 +760,33 @@ def step_original_miniboss(state, boss, player, dt):
         step_tu1(state, boss, player, direction, distance, dt)
         return
 
-    step_tu3(state, boss, player, direction, distance, dt)
 
 
-def step_tu3(state: CombatState, boss: Boss, player: Player, direction: Vector2, distance: float, dt: float) -> None:
-    boss.shot_timer = max(0.0, boss.shot_timer - dt)
-    if state.pixel_scan is not None:
-        advance_pixel_scan(state, player, dt)
-        return
-
-    travel = min(boss.stats.speed * dt, max(0.0, distance - cfg.TU3_KEEP_DISTANCE))
-    move_enemy(boss, direction * travel)
-
-    if boss.shot_timer > 1e-9:
-        return
-    if boss.next_attack_is_zone:
-        state.pixel_scan = begin_pixel_scan(player, boss.damage)
-        boss.shot_timer = cfg.TU3_ZONE_INTERVAL
-    else:
-        for index in range(cfg.TU3_RING_COUNT):
-            angle = (index + 0.5) * 360 / cfg.TU3_RING_COUNT
-            # Los huecos quedan a lados opuestos, a 45° del eje que apunta al jugador.
-            distance_to_gap = abs((angle + 90) % 180 - 90)
-            if distance_to_gap >= cfg.TU3_RING_GAP_DEGREES / 2:
-                fire_boss_shot(state, boss, direction.rotate(angle + 45), cfg.TU3_SHOT_SPEED)
-        boss.shot_timer = cfg.TU3_RING_INTERVAL
-    boss.next_attack_is_zone = not boss.next_attack_is_zone
-
-
-def begin_pixel_scan(player: Player, damage: float) -> PixelScan:
-    size = cfg.TU3_PIXEL_SIZE
-    left = max(cfg.PLAYFIELD_LEFT, min(cfg.PLAYFIELD_RIGHT - 3 * size, round(player.position.x - 1.5 * size)))
-    top = round(player.position.y - size / 2)
-    center_y = (cfg.PLAYFIELD_TOP + cfg.PLAYFIELD_BOTTOM) / 2
-    if player.position.y < center_y:
-        first = max(cfg.PLAYFIELD_TOP, top)
-        second = first + size
-    else:
-        first = min(cfg.PLAYFIELD_BOTTOM - size, top)
-        second = first - size
-    # Se barre una fila a la vez. Incluso junto a un borde queda libre el lado hacia el centro.
-    rows = tuple(tuple(Rect(left + index * size, row, size, size) for index in range(3))
-                 for row in (first, second))
-    return PixelScan(rows, damage, cfg.TU3_PIXEL_WARNING, cfg.TU3_PIXEL_ACTIVE)
-
-
-def advance_pixel_scan(state: CombatState, player: Player, dt: float) -> None:
-    scan = state.pixel_scan
-    if scan is None:
-        return
-    if scan.warning_remaining > 0:
-        scan.warning_remaining = max(0.0, scan.warning_remaining - dt)
-        if scan.warning_remaining <= 1e-9:
-            scan.warning_remaining = 0.0
-        return
-
-    if any(touches_cell(player, cell) for cell in scan.cells):
-        hurt_player(state, player, scan.damage)
-    scan.active_remaining -= dt
-    if scan.active_remaining > 1e-9:
-        return
-    if scan.row + 1 == len(scan.rows):
-        state.pixel_scan = None
-    else:
-        scan.row += 1
-        scan.warning_remaining = cfg.TU3_PIXEL_STEP_WARNING
-        scan.active_remaining = cfg.TU3_PIXEL_ACTIVE
+def pixel_volley_origins(volley: int):
+    # Dos carriles libres avanzan y retroceden de uno en uno entre salvas.
+    last_gap = cfg.TU1_PIXEL_LANES - 2
+    gap = abs((volley + 2) % (2 * last_gap) - last_gap)
+    x = cfg.PLAYFIELD_RIGHT if volley % 2 else cfg.PLAYFIELD_LEFT
+    height = cfg.PLAYFIELD_HEIGHT / cfg.TU1_PIXEL_LANES
+    for lane in range(cfg.TU1_PIXEL_LANES):
+        if lane not in (gap, gap + 1):
+            for fraction in (.25, .75):
+                yield Vector2(x, cfg.PLAYFIELD_TOP + (lane + fraction) * height)
 
 
 def step_tu1(
     state: CombatState, boss: Boss, player: Player, direction: Vector2, distance: float, dt: float,
 ) -> None:
-    if (beam := state.tu1_beam) is not None:
-        if beam.warning_remaining > 0:
-            beam.warning_remaining = max(0.0, beam.warning_remaining - dt)
-            if beam.warning_remaining < 1e-9:
-                beam.warning_remaining = 0.0
-            return
-        radius = player.radius + cfg.TU1_BEAM_RADIUS
-        if distance_to_segment_squared(player.position, beam.start, beam.end) <= radius**2:
-            hurt_player(state, player, beam.damage)
-        beam.active_remaining -= dt
-        if beam.active_remaining <= 1e-9:
-            state.tu1_beam = None
-        return
-
     travel = min(boss.stats.speed * dt, max(0.0, distance - cfg.TU1_KEEP_DISTANCE))
     move_enemy(boss, direction * travel)
-    boss.timer -= dt
-    if boss.timer <= 1e-9:
-        state.tu1_beam = DirectionalBeam(
-            boss.position.copy(), boss.position + direction * cfg.TU1_BEAM_LENGTH,
-            cfg.TU1_BEAM_WARNING, cfg.TU1_BEAM_ACTIVE, boss.damage,
-        )
-        boss.timer = cfg.TU1_BEAM_INTERVAL
-        return
     boss.shot_timer -= dt
     if boss.shot_timer <= 1e-9:
-        across = Vector2(-direction.y, direction.x)
-        for lane in (-1, 0, 1):
-            head = boss.position + across * (lane * cfg.TU1_BUS_LANE_SPACING)
-            train = (head, head - direction * cfg.TU1_BUS_BIT_SPACING) if lane != 0 else (head,)
-            for bit in train:
-                if (cfg.PLAYFIELD_LEFT <= bit.x <= cfg.PLAYFIELD_RIGHT
-                        and cfg.PLAYFIELD_TOP <= bit.y <= cfg.PLAYFIELD_BOTTOM):
-                    fire_boss_shot(state, boss, direction, cfg.TU1_SHOT_SPEED, origin=bit)
+        vx = -cfg.TU1_SHOT_SPEED if boss.pixel_volley % 2 else cfg.TU1_SHOT_SPEED
+        for origin in pixel_volley_origins(boss.pixel_volley):
+            state.projectiles.append(Projectile(origin, Vector2(vx, 0), boss.damage,
+                                                cfg.BOSS_SHOT_RADIUS, cfg.PLAYFIELD_WIDTH,
+                                                hostile=True, source=boss.kind))
+        boss.pixel_volley += 1
         boss.shot_timer = cfg.TU1_FIRE_INTERVAL
 
 
@@ -891,10 +823,6 @@ def step_tu2(
         boss.phase = EnemyPhase.WARNING
         boss.timer = cfg.TU2_DASH_WARNING
         boss.dash_direction = direction
-    elif boss.shot_timer <= 1e-9:
-        for angle in (-cfg.TU2_FORK_ANGLE, cfg.TU2_FORK_ANGLE):
-            fire_boss_shot(state, boss, direction.rotate(angle), cfg.TU2_SHOT_SPEED)
-        boss.shot_timer = cfg.TU2_BURST_INTERVAL
 
 
 def advance_damage_zones(state: CombatState, player: Player, dt: float) -> None:

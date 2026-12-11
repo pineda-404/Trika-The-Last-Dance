@@ -41,6 +41,7 @@ class World:
     reward_remaining: float = 0.0
     final_burst_position: Vector2 | None = None
     final_burst_remaining: float = 0.0
+    transformation_remaining: float = 0.0
     next_boss_earliest: float = 0.0
 
     def __post_init__(self) -> None:
@@ -107,6 +108,9 @@ class World:
                 self.final_burst_position = None
         if self.outcome is not None:
             return []
+        if self.transformation_remaining > 0:
+            self.transformation_remaining = max(0.0, self.transformation_remaining - dt)
+            return []
         self.elapsed_time += dt
         player = self.player
         player.god_travel.update(0, 0)
@@ -166,6 +170,8 @@ class World:
             piece = grant_boss_piece(player, boss)
             if piece is not None:
                 player.hp = min(player.max_hp, player.hp + cfg.MINIBOSS_HEAL)
+                if boss == BossKind.TU3 and player.tiger_form:
+                    self.transformation_remaining = cfg.TIGER_TRANSFORMATION_TIME
                 self.last_reward = piece
                 self.reward_remaining = cfg.REWARD_DISPLAY_TIME
                 if boss == BossKind.TU2 and self.combat.tu2_defeat_position is not None:
