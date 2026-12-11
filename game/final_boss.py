@@ -11,7 +11,6 @@ from game.entities import Boss, Player, Projectile, RGBChannel
 class FinalPattern(Enum):
     NETWORK = "Red neuronal"
     RGB = "Láser RGB"
-    DIFFUSION = "Difusión"
     GRID = "Umbralización"
 
 
@@ -29,9 +28,7 @@ class NetworkVariant(Enum):
 
 
 PARTIAL = (FinalPattern.RGB, FinalPattern.GRID)
-FINAL = (FinalPattern.NETWORK, FinalPattern.DIFFUSION)
-CLAW_MARKS = ((-45, -25, 20), (-16, -51, 22), (18, -52, 21), (48, -29, 18), (0, 16, 41))
-DIFFUSION_WARNING = 1.6
+FINAL = (FinalPattern.NETWORK,)
 LASER_WIDTH = 18
 LASER_REACH = 780
 CHANNELS = tuple(RGBChannel)
@@ -52,9 +49,9 @@ class FinalAttack:
     pattern: FinalPattern = FinalPattern.RGB
     phase: AttackPhase = AttackPhase.REST
     remaining: float = cfg.FINAL_OPENING_REST
+    grid_values: dict | None = None
     safe_cells: frozenset[tuple[int, int]] = frozenset()
     angle: float = 0.0
-    claw_center: tuple[float, float] = (0, 0)
     network_variant: NetworkVariant = NetworkVariant.MEDIUM
     networks: tuple[NetworkColumns, ...] = ()
     network_segments: tuple[NetworkSegment, ...] = ()
@@ -109,7 +106,6 @@ def step_final_attack(
                 FinalPattern.NETWORK: cfg.FINAL_NETWORK_DURATION,
                 FinalPattern.RGB: cfg.FINAL_RGB_DURATION,
                 FinalPattern.GRID: cfg.FINAL_GRID_DURATION,
-                FinalPattern.DIFFUSION: 0.55,
             }[attack.pattern]
         return False
 
@@ -123,7 +119,7 @@ def step_final_attack(
                 return False
             attack.network_fade = cfg.FINAL_NETWORK_FADE
         cycle = FINAL if attack.pattern in FINAL else PARTIAL
-        attack.pattern = cycle[1 - cycle.index(attack.pattern)]
+        attack.pattern = cycle[(cycle.index(attack.pattern) + 1) % len(cycle)]
         attack.phase = AttackPhase.REST
         attack.remaining = cfg.FINAL_ENRAGED_REST if attack.enraged else cfg.FINAL_REST
         return False
@@ -135,16 +131,10 @@ def step_final_attack(
     if attack.pattern == FinalPattern.GRID:
         return any(cell not in attack.safe_cells and touches_cell(player, grid_cell(cell)) for cell in grid_cells())
 
-    if attack.pattern == FinalPattern.DIFFUSION:
-        return any(player.position.distance_squared_to(center) <= (radius + player.radius)**2
-                   for center, radius in claw_marks(attack))
     return any(distance_to_segment_squared(player.position, start, end) <= (player.radius + LASER_WIDTH / 2)**2
                for start, end in laser_segments(attack, boss))
 
 
-def claw_marks(attack: FinalAttack):
-    x, y = attack.claw_center
-    return [((x + dx, y + dy), radius) for dx, dy, radius in CLAW_MARKS]
 
 
 def laser_segments(attack: FinalAttack, boss: Boss):
@@ -189,12 +179,10 @@ def begin_warning(attack: FinalAttack, player: Player, rng: Random, *, giant: bo
     elif attack.pattern == FinalPattern.RGB:
         attack.rgb_direction = rng.choice((-1, 1))
         attack.remaining = cfg.FINAL_RGB_WARNING
-    elif attack.pattern == FinalPattern.DIFFUSION:
-        attack.remaining = DIFFUSION_WARNING
-        attack.claw_center = tuple(player.position)
     else:
         attack.remaining = cfg.FINAL_GRID_WARNING
-        attack.safe_cells = choose_safe_cells(player, rng)
+        attack.grid_values = {cell: rng.randrange(256) for cell in grid_cells()}
+        attack.safe_cells = choose_safe_cells(player, rng, attack.grid_values)
 
 
 def network_columns(center: Vector2, size: tuple[int, int], large: bool = False) -> NetworkColumns:
@@ -315,10 +303,10 @@ def touches_cell(player: Player, rect: Rect) -> bool:
     return player.position.distance_squared_to(nearest_point(player.position, rect)) < player.radius**2
 
 
-def choose_safe_cells(player: Player, rng: Random) -> frozenset[tuple[int, int]]:
+def choose_safe_cells(player: Player, rng: Random, values=None) -> frozenset[tuple[int, int]]:
     cells = grid_cells()
-    parity = rng.randrange(2)
-    safe = {cell for cell in cells if (cell[0] + cell[1]) % 2 == parity}
+    values = values if values is not None else {cell:rng.randrange(256) for cell in cells}
+    safe = {cell for cell in cells if values[cell] <= 145}
     # Reserva margen para que quepa el cuerpo entero y quede tiempo para reaccionar.
     margin = player.radius + 1
     travel = player.speed * cfg.FINAL_GRID_WARNING * 0.7
@@ -330,4 +318,5 @@ def choose_safe_cells(player: Player, rng: Random) -> frozenset[tuple[int, int]]
         if player.position.distance_squared_to(nearest_point(player.position, interior)) <= travel**2:
             return frozenset(safe)
     safe.update(cell for cell in cells if touches_cell(player, grid_cell(cell)))
+    for cell in safe: values[cell]=min(values[cell],145)
     return frozenset(safe)

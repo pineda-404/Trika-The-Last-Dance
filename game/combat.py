@@ -9,7 +9,7 @@ from game.config import BossKind, EnemyKind, Upgrade, WeaponKind
 from game.entities import ArmorPiece, Boss, DamageZone, Enemy, EnemyDefeat, EnemyPhase, Explosion
 from game.entities import FeedbackKind, FloatingNumber, MineGroup, Player, Projectile, SpawnWarning
 from game.final_boss import AttackPhase, FinalAttack, FinalPattern, clear_rgb_projectiles, distance_to_segment_squared
-from game.course_attacks import MINI_COURSE, CourseAttack, CoursePattern, begin_course, course_damage, swept_fourier_damage
+from game.course_attacks import MINI_COURSE, CourseAttack, CoursePattern, begin_course, course_damage, swept_fourier_damage, swept_cluster_damage
 from game.final_boss import begin_warning, NetworkVariant, step_final_attack, touches_cell
 
 
@@ -653,7 +653,7 @@ def tick_course_attack(state, attack, player, dt):
     limit = 3 if final and persistent else 2
     if attack.hit_count < limit and attack.age >= attack.next_hit_age and state.hurt_cooldown == 0 and player.god_remaining <= 0 and player.hp > 0:
         damage = (swept_fourier_damage(attack,player.position,player.radius,previous)
-                  if attack.pattern==CoursePattern.FOURIER else course_damage(attack, player.position, player.radius))
+                  if attack.pattern==CoursePattern.FOURIER else swept_cluster_damage(attack,player.position,player.radius,previous) if attack.pattern==CoursePattern.KMEANS else course_damage(attack, player.position, player.radius))
         if damage > 0:
             hp_before = player.hp
             phase2 = final and state.final_attack is not None and state.final_attack.enraged
@@ -674,7 +674,7 @@ def step_boss(state: CombatState, boss: Boss, player: Player, dt: float, rng: Ra
         return
     sequence = MINI_COURSE[boss.kind]
     if boss.legacy_until:
-        if (state.elapsed < boss.legacy_until
+        if (state.elapsed < boss.legacy_until or state.tu1_beam or state.pixel_scan
                 or boss.phase in (EnemyPhase.WARNING, EnemyPhase.DASHING)):
             step_original_miniboss(state, boss, player, dt)
             return
@@ -692,12 +692,9 @@ def advance_course(state, boss, player, dt):
     if tick_course_attack(state, attack, player, dt):
         state.course_attack = None
         boss.shot_timer = 0.65
-        if boss.kind in (BossKind.TU1, BossKind.TU2) and boss.course_index % len(MINI_COURSE[boss.kind]) == 0:
-            boss.legacy_until = state.elapsed + 6
 
 
-PHASE_ONE = (FinalPattern.RGB, CoursePattern.FOURIER, FinalPattern.NETWORK, CoursePattern.CLONES,
-             FinalPattern.GRID, CoursePattern.MASK, FinalPattern.DIFFUSION)
+PHASE_ONE = (FinalPattern.RGB, FinalPattern.NETWORK, FinalPattern.GRID, CoursePattern.MASK)
 PHASE_TWO = (CoursePattern.METEORS, CoursePattern.METEORS, CoursePattern.RASTER, CoursePattern.METEORS)
 
 
@@ -705,26 +702,26 @@ def step_professor(state, boss, player, dt, rng):
     if state.final_attack is None:
         state.final_attack = FinalAttack()
     attack = state.final_attack
-    if not boss.giant_started and boss.hp <= boss.max_hp * cfg.GIANT_NETWORK_HP_FRACTION:
-        boss.giant_started = True
-        state.course_attack = None
-        clear_rgb_projectiles(state.projectiles)
-        attack.pattern = FinalPattern.NETWORK
-        begin_warning(attack, player, rng, giant=True)
-        return
-    giant_running = (attack.pattern == FinalPattern.NETWORK and attack.network_variant == NetworkVariant.GIANT
-                     and attack.phase != AttackPhase.REST)
-    if not attack.enraged and not giant_running and boss.hp <= boss.max_hp * cfg.FINAL_ENRAGE_HP_FRACTION:
-        attack.enraged = True
-        state.course_attack = None
-        attack.phase = AttackPhase.REST
-        attack.remaining = 0.8
-        clear_rgb_projectiles(state.projectiles)
-        boss.course_index = 0
+    # Las transiciones por HP se aplican entre ataques, nunca durante un aviso
+    # ni una animación activa. El umbral sigue pendiente mientras el HP sea bajo.
     if state.course_attack is not None:
         advance_course(state, boss, player, dt)
         attack.remaining = 0.65
+        attack.network_fade = max(0.0, attack.network_fade - dt)
         return
+    if attack.phase == AttackPhase.REST:
+        if not boss.giant_started and boss.hp <= boss.max_hp * cfg.GIANT_NETWORK_HP_FRACTION:
+            boss.giant_started = True
+            clear_rgb_projectiles(state.projectiles)
+            attack.pattern = FinalPattern.NETWORK
+            begin_warning(attack, player, rng, giant=True)
+            return
+        if not attack.enraged and boss.hp <= boss.max_hp * cfg.FINAL_ENRAGE_HP_FRACTION:
+            attack.enraged = True
+            attack.remaining = 0.8
+            clear_rgb_projectiles(state.projectiles)
+            boss.course_index = 0
+            return
     if attack.phase == AttackPhase.REST:
         attack.remaining -= dt
         attack.network_fade = max(0, attack.network_fade - dt)

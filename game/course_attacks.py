@@ -3,6 +3,7 @@ from enum import StrEnum
 from math import ceil, exp, sin, cos, tau
 from random import Random
 from collections import deque
+from heapq import heappush, heappop
 
 from pygame import Rect, Vector2
 
@@ -21,11 +22,21 @@ class CoursePattern(StrEnum):
     METEORS = "Materialización de mallas OBJ"
     MASK = "Segmentación por clases"
     CLONES = "GAN · Impostores"
+    TEMPLATE = "Template matching"
+    GABOR = "Filtro de Gabor"
+    MORPH = "Pulso morfológico"
+    WATERSHED = "Watershed · Cuencas"
+    KMEANS = "K-means · Centroides"
     LATENT = "Espacio latente · z"
 
 
 # Aviso, ventana activa y HP antes de la protección de la pechera.
 TIMING = {
+    CoursePattern.TEMPLATE: (3.8, 1.1, 18),
+    CoursePattern.GABOR: (1.2, 3.0, 18),
+    CoursePattern.MORPH: (0.9, 3.0, 17),
+    CoursePattern.WATERSHED: (1.7, 3.0, 14),
+    CoursePattern.KMEANS: (1.5, 2.8, 10),
     CoursePattern.FOURIER: (1.05, 2.55, 19),
     CoursePattern.KERNEL: (1.0, 4.8, 15),
     CoursePattern.GAUSSIAN: (1.0, 2.0, 20),
@@ -34,14 +45,14 @@ TIMING = {
     CoursePattern.RASTER: (1.65, 2.0, 20),
     CoursePattern.REGIONS: (1.15, 2.3, 17),
     CoursePattern.METEORS: (1.15, 5.10, 22),
-    CoursePattern.MASK: (1.1, 1.65, 16),
+    CoursePattern.MASK: (1.4, 3.6, 16),
     CoursePattern.CLONES: (1.15, 1.8, 19),
     CoursePattern.LATENT: (0.95, 2.4, 17),
 }
-PARTIAL_COURSE = (CoursePattern.FOURIER, CoursePattern.CLONES, CoursePattern.MASK)
-MINI_COURSE = {cfg.BossKind.TU1: (CoursePattern.KERNEL, CoursePattern.GAUSSIAN),
-               cfg.BossKind.TU2: (CoursePattern.FOURIER, CoursePattern.JPEG, CoursePattern.REGIONS),
-               cfg.BossKind.TU3: (CoursePattern.LATENT, CoursePattern.CLONES, CoursePattern.MASK, CoursePattern.CAM)}
+PARTIAL_COURSE = (CoursePattern.MASK,)
+MINI_COURSE = {cfg.BossKind.TU1: (CoursePattern.KERNEL, CoursePattern.GABOR, CoursePattern.FOURIER, CoursePattern.MORPH),
+               cfg.BossKind.TU2: (CoursePattern.JPEG, CoursePattern.REGIONS, CoursePattern.TEMPLATE, CoursePattern.WATERSHED),
+               cfg.BossKind.TU3: (CoursePattern.KMEANS, CoursePattern.LATENT, CoursePattern.CLONES, CoursePattern.CAM)}
 FINAL_COURSE = (CoursePattern.METEORS, CoursePattern.RASTER)
 FINAL_DAMAGE_BY_PATTERN = {CoursePattern.FOURIER:30, CoursePattern.CLONES:28, CoursePattern.MASK:25,
                            CoursePattern.RASTER:32, CoursePattern.METEORS:38}
@@ -117,6 +128,11 @@ class CourseAttack:
     owner: cfg.BossKind = cfg.BossKind.FINAL
     aim: Vector2 | None = None
     wave_variant: int = 0
+    template_target: int = 0
+    morph_shapes: tuple[int, ...] = ()
+    cluster_points: tuple = ()
+    cluster_frames: tuple = ()
+    basins: tuple = ()
 
     @property
     def warning(self) -> float:
@@ -174,9 +190,9 @@ def begin_course(pattern: CoursePattern, position: Vector2, rng=None, origin=Non
         size=KERNEL_GRID*KERNEL_CELL
         # Una matriz por franja, con un pasillo libre entre ellas.
         areas = []
-        for column in range(4):
-            left = FIELD.left + column * FIELD.width // 4 + 8
-            right = FIELD.left + (column + 1) * FIELD.width // 4 - size - 8
+        for column in range(3):
+            left = FIELD.left + column * FIELD.width // 3 + 8
+            right = FIELD.left + (column + 1) * FIELD.width // 3 - size - 8
             x = rng.randint(left, right)
             y = rng.randint(FIELD.top + 8, FIELD.bottom - size - 8)
             if left - 8 <= center.x < right + size + 8:
@@ -212,24 +228,49 @@ def begin_course(pattern: CoursePattern, position: Vector2, rng=None, origin=Non
         attack.refuge = make_refuge(position, rng)
         attack.tiles = jpeg_targets(attack.refuge)
     elif pattern == CoursePattern.RASTER:
-        # Una malla por cuadrante, con variación en posición, giro y tamaño.
-        anchors = [Vector2(FIELD.left + (col + rng.uniform(.40, .60)) * FIELD.width / 2,
-                           FIELD.top + (row + rng.uniform(.42, .58)) * FIELD.height / 2)
-                   for row in range(2) for col in range(2)]
+        # Cuatro cuadrantes disjuntos. Ajustar uniformemente la malla rotada
+        # al espacio disponible, incluyendo margen para fragmentos y aristas.
         meshes=[]
-        for anchor in anchors:
-            angle=rng.uniform(0,360)
-            scale=rng.uniform(1.28,1.55)
-            offsets=((0,0),(-108,-55),(-65,-112),(27,-123),(115,-63),(126,32))
-            mesh=tuple(anchor+(Vector2(o)*scale).rotate(angle) for o in offsets)
-            # Trasladar el abanico completo dentro del piso, sin deformar caras.
-            dx=max(0,FIELD.left+8-min(v.x for v in mesh))-max(0,max(v.x for v in mesh)-FIELD.right+8)
-            dy=max(0,FIELD.top+8-min(v.y for v in mesh))-max(0,max(v.y for v in mesh)-FIELD.bottom+8)
-            meshes.append(tuple(v+(dx,dy) for v in mesh))
+        offsets=((0,0),(-108,-55),(-65,-112),(27,-123),(115,-63),(126,32))
+        for row in range(2):
+            for col in range(2):
+                left=FIELD.left+col*FIELD.width//2+16
+                right=FIELD.left+(col+1)*FIELD.width//2-16
+                top=FIELD.top+row*FIELD.height//2+16
+                bottom=FIELD.top+(row+1)*FIELD.height//2-16
+                angle=rng.uniform(0,360)
+                rotated=tuple(Vector2(o).rotate(angle) for o in offsets)
+                x0=min(v.x for v in rotated); x1=max(v.x for v in rotated)
+                y0=min(v.y for v in rotated); y1=max(v.y for v in rotated)
+                scale=min(rng.uniform(1.28,1.55),(right-left)/(x1-x0),(bottom-top)/(y1-y0))
+                w=(x1-x0)*scale; h=(y1-y0)*scale
+                x=rng.uniform(left,max(left,right-w))
+                y=rng.uniform(top,max(top,bottom-h))
+                mesh=tuple(Vector2(x+(v.x-x0)*scale,y+(v.y-y0)*scale) for v in rotated)
+                meshes.append(mesh)
         attack.meshes=tuple(meshes); attack.vertices=tuple(v for m in meshes for v in m)
         attack.fragments=tuple(f for mesh in meshes for f in rasterize(mesh))
+    elif pattern == CoursePattern.TEMPLATE:
+        attack.template_target = rng.randrange(5)
+        cells=[]
+        for y in range(5):
+            for x in range(8):
+                a=FIELD.left+x*FIELD.width//8; b=FIELD.left+(x+1)*FIELD.width//8
+                c=FIELD.top+y*FIELD.height//5; d=FIELD.top+(y+1)*FIELD.height//5
+                cells.append(FloorTile(Rect(a,c,b-a,d-c),0,rng.randrange(5)))
+        attack.tiles=tuple(cells)
+    elif pattern == CoursePattern.GABOR:
+        attack.seeds=(Vector2(FIELD.left+FIELD.width*.30,FIELD.centery),Vector2(FIELD.left+FIELD.width*.70,FIELD.centery))
+        attack.angle=rng.uniform(-35,35)
+    elif pattern == CoursePattern.MORPH:
+        attack.seeds=varied_points(rng,center,3,100,205,440)
+        attack.morph_shapes=tuple(rng.sample(range(3),3))
+    elif pattern == CoursePattern.KMEANS:
+        attack.cluster_points, attack.cluster_frames = build_clusters(rng, position)
+    elif pattern == CoursePattern.WATERSHED:
+        attack.basins = tuple(build_watershed(rng) for _ in range(2))
     elif pattern == CoursePattern.REGIONS:
-        attack.seeds = varied_points(rng, center, rng.choice((3,4)), 85, 175, 350)
+        attack.seeds = varied_points(rng, center, 3, 100, 225, 440)
         attack.tiles = region_tiles(attack.seeds, center, rng)
     elif pattern == CoursePattern.METEORS:
         # Cinco anclajes dispersos, con las tres geometrías garantizadas.
@@ -246,7 +287,9 @@ def begin_course(pattern: CoursePattern, position: Vector2, rng=None, origin=Non
         attack.impacts=tuple(Impact(p,rng.randint(*radii[name]),delays[name],name,
                                     rng.uniform(0,360),rng.uniform(.92,1.08)) for p,name in zip(points,models))
     elif pattern == CoursePattern.MASK:
-        attack.tiles=tuple(FloorTile(jpeg_cell(c,r), .0, (c+2*r+attack.direction)%4) for r in range(JPEG_ROWS) for c in range(JPEG_COLUMNS))
+        # Geometría fija: ejes horizontal, vertical y diagonales.
+        attack.angle = 0
+        attack.wave_variant = rng.randrange(4)
     elif pattern == CoursePattern.CLONES:
         attack.seeds=varied_points(rng,center,3,55,115,320,exclude=(attack.origin,))
     elif pattern == CoursePattern.LATENT:
@@ -422,17 +465,75 @@ def raster_front(attack: CourseAttack) -> float:
 
 def region_tiles(seeds, center, rng=None):
     rng=rng or Random(42); size=26; tiles=[]; claimed=set()
-    # BFS de cuatro vecinos, campo de intensidad reproducible y límite global.
-    for group,seed in enumerate(seeds):
-        start=(round(seed.x/size),round(seed.y/size)); queue=deque([(start,0)]); visited={start}; count=0
-        while queue and count<42 and len(tiles)<int(FIELD.width*FIELD.height*.22/(size*size)):
-            (c,r),depth=queue.popleft(); rect=Rect(c*size,r*size,size,size)
-            if (c,r) in claimed or not FIELD.contains(rect): continue
-            if depth and (depth>5 or rng.random()<.18): continue
-            claimed.add((c,r)); count+=1; tiles.append(FloorTile(rect,depth*.24,group))
-            for n in ((c+1,r),(c-1,r),(c,r+1),(c,r-1)):
-                if n not in visited: visited.add(n); queue.append((n,depth+1))
+    def neighbors(q):
+        x,y=q; return ((x+1,y),(x-1,y),(x,y+1),(x,y-1))
+    def valid(q): return FIELD.contains(Rect(q[0]*size,q[1]*size,size,size))
+    def holes(cells):
+        xs=[q[0] for q in cells]; ys=[q[1] for q in cells]
+        x0,x1=min(xs)-1,max(xs)+1; y0,y1=min(ys)-1,max(ys)+1
+        outside={(x0,y0)}; queue=deque(outside)
+        while queue:
+            for q in neighbors(queue.popleft()):
+                if x0<=q[0]<=x1 and y0<=q[1]<=y1 and q not in cells and q not in outside:
+                    outside.add(q); queue.append(q)
+        return {(x,y) for x in range(x0,x1+1) for y in range(y0,y1+1)}-outside-cells
+    starts=[(round(p.x/size),round(p.y/size)) for p in seeds]
+    for group,start in enumerate(starts):
+        if not valid(start) or start in claimed: continue
+        reserved=set(starts)-{start}; cells={start}; order={start:0}
+        target=rng.randrange(29,40)
+        # Frontera irregular: sesgo de intensidad y distancia, sin rectángulos.
+        while len(cells)<target:
+            candidates={q for p in cells for q in neighbors(p) if valid(q) and q not in cells and q not in claimed and q not in reserved and abs(q[0]-start[0])+abs(q[1]-start[1])<=6}
+            if not candidates: break
+            ranked=sorted(candidates,key=lambda q: abs(q[0]-start[0])+abs(q[1]-start[1])+rng.random()*4)
+            accepted=False
+            for q in ranked:
+                fill=holes(cells|{q}); additions={q}|fill
+                if additions & (claimed|reserved) or any(not valid(v) for v in additions) or len(cells|additions)>target: continue
+                depth=min(order[v] for v in neighbors(q) if v in cells)+1
+                for v in additions: order[v]=depth
+                cells.update(additions); accepted=True; break
+            if not accepted: break
+        # Orden temporal BFS: cada etapa permanece conectada. Rellenar cualquier
+        # cavidad transitoria al mismo tiempo que se cierra su contorno.
+        grown={start}; activation={start:0}; frontier=deque([start]); depth=0
+        while frontier:
+            depth+=1; layer=set()
+            for _ in range(len(frontier)):
+                for q in neighbors(frontier.popleft()):
+                    if q in cells and q not in grown: layer.add(q)
+            layer |= holes(grown|layer) & cells
+            for q in sorted(layer): activation[q]=depth; frontier.append(q)
+            grown.update(layer)
+        maxdepth=max(activation.values(),default=1)
+        for q in sorted(cells,key=lambda q:(activation[q],q)):
+            claimed.add(q); tiles.append(FloorTile(Rect(q[0]*size,q[1]*size,size,size),activation[q]*min(.24,1.65/max(1,maxdepth)),group))
     return tuple(tiles)
+
+
+def morph_tiles(attack):
+    size=16; result=[]
+    step=int(max(0,attack.age-attack.warning)/.15)%10
+    r=step if step<=5 else 10-step
+    if not attack.active: r=0
+    for seed,shape in zip(attack.seeds,attack.morph_shapes):
+        for x in range(-r,r+1):
+            for y in range(-r,r+1):
+                # Cruz iterada (rombo), cuadrado, disco digital.
+                distance=(abs(x)+abs(y) if shape==0 else max(abs(x),abs(y)) if shape==1 else ceil((x*x+y*y)**.5))
+                if distance==r:
+                    rect=Rect(round(seed.x/size)*size+x*size,round(seed.y/size)*size+y*size,size,size)
+                    if FIELD.contains(rect): result.append(rect)
+    return result
+
+
+def gabor_danger(attack,point):
+    for i,seed in enumerate(attack.seeds):
+        q=(point-seed).rotate(-(attack.angle+45*i+attack.progress*35*attack.direction))
+        env=exp(-.5*((q.x/190)**2+(q.y/235)**2))
+        if env>=.32 and cos(q.x*tau/120)>=.42: return True
+    return False
 
 
 def active_tile(attack: CourseAttack, tile: FloorTile) -> bool:
@@ -535,6 +636,29 @@ def touches_impact(impact: Impact, point: Vector2, radius: float) -> bool:
     return inside or any(distance_to_segment_squared(point,a,b)<=radius**2 for a,b in edges)
 
 
+def mask_sectors(attack: CourseAttack):
+    """Ocho sectores fijos (X + cruz); solo avanza el color de peligro."""
+    center=Vector2(FIELD.center)
+    outer=(FIELD.width**2+FIELD.height**2)**.5*2
+    elapsed=max(0,attack.age-attack.warning)
+    step=min(3,int(elapsed/.9))
+    index=(attack.wave_variant+attack.direction*step)%4
+    next_index=(index+attack.direction)%4
+    sectors=[]
+    for i in range(8):
+        a=Vector2(1,0).rotate(i*45-22.5); b=Vector2(1,0).rotate(i*45+22.5)
+        state='red' if attack.active and i%4==index else 'warn' if i%4==(next_index if attack.active else index) else 'safe'
+        sectors.append(((center,center+a*outer,center+b*outer),state))
+    return tuple(sectors)
+
+
+def touches_mask_polygon(point: Vector2, radius: float, vertices: tuple[Vector2, ...]) -> bool:
+    edges=tuple(zip(vertices,vertices[1:]+vertices[:1]))
+    crosses=[(b-a).cross(point-a) for a,b in edges]
+    return (min(crosses)>=-1e-8 or max(crosses)<=1e-8
+            or any(distance_to_segment_squared(point,a,b)<=radius**2 for a,b in edges))
+
+
 def touches_rect(point: Vector2, radius: float, rect: Rect) -> bool:
     if not rect.width or not rect.height:
         return False
@@ -574,6 +698,17 @@ def course_damage(attack: CourseAttack, point: Vector2, radius: float) -> float:
     elif attack.pattern in (CoursePattern.GAUSSIAN,CoursePattern.CAM):
         intensity=gaussian_intensity(attack,point)
         if intensity >= (.45 if attack.pattern==CoursePattern.CAM else .22): return damage*intensity
+    elif attack.pattern == CoursePattern.KMEANS:
+        if any(point.distance_squared_to(p) <= (CLUSTER_POINT_RADIUS+radius)**2 for p,_ in cluster_projectiles(attack)): return damage
+    elif attack.pattern == CoursePattern.WATERSHED:
+        basin, live, _ = watershed_state(attack)
+        if live and any(distance_to_segment_squared(point,a,b) <= (WATERSHED_WIDTH+radius)**2 for a,b in basin[2]): return damage
+    elif attack.pattern == CoursePattern.TEMPLATE:
+        if any(t.group==attack.template_target and touches_rect(point,radius,t.rect) for t in attack.tiles): return damage
+    elif attack.pattern == CoursePattern.MORPH:
+        if any(touches_rect(point,radius,r) for r in morph_tiles(attack)): return damage
+    elif attack.pattern == CoursePattern.GABOR:
+        if any(gabor_danger(attack,point+Vector2(x,y)) for x,y in ((0,0),(radius,0),(-radius,0),(0,radius),(0,-radius))): return damage
     elif attack.pattern == CoursePattern.RASTER:
         if any(f.order<=attack.progress/.72 and touches_rect(point,radius,f.rect) for f in attack.fragments): return damage
     elif attack.pattern == CoursePattern.METEORS:
@@ -583,6 +718,98 @@ def course_damage(attack: CourseAttack, point: Vector2, radius: float) -> float:
     elif attack.pattern == CoursePattern.LATENT:
         if any(point.distance_squared_to(p)<=(radius+7)**2 for p in latent_points(attack)): return damage
     elif attack.pattern == CoursePattern.MASK:
-        if any(t.group==1 and active_tile(attack,t) and touches_rect(point,radius,t.rect) for t in attack.tiles): return damage
+        if any(status=='red' and touches_mask_polygon(point,radius,poly) for poly,status in mask_sectors(attack)): return damage
     elif any(active_tile(attack,t) and touches_rect(point,radius,t.rect) for t in attack.tiles): return damage
     return 0.0
+
+
+# K-means de coordenadas (x,y). Los datos originales no se desplazan durante el ajuste.
+CLUSTER_POINT_RADIUS = 8
+CLUSTER_RADIUS = 66  # Conservado para compatibilidad; ya no hay explosión.
+
+def build_clusters(rng, player_position=None):
+    # Muestreo estratificado de toda la arena: no aparecen encima del jugador.
+    points=[]
+    for row in range(4):
+        for col in range(8):
+            x=FIELD.left+FIELD.width*(col+.5)/8
+            y=FIELD.top+FIELD.height*(row+.5)/4
+            p=Vector2(x+rng.uniform(-38,38),y+rng.uniform(-36,36))
+            if player_position is None or p.distance_to(player_position)>85: points.append(p)
+    centers=tuple(points[i].copy() for i in rng.sample(range(len(points)),3))
+    frames=[]
+    for _ in range(3):
+        labels=tuple(min(range(3),key=lambda j:p.distance_squared_to(centers[j])) for p in points)
+        frames.append((centers,labels))
+        centers=tuple(sum((p for p,l in zip(points,labels) if l==j),Vector2())/labels.count(j) if j in labels else centers[j].copy() for j in range(3))
+    labels=tuple(min(range(3),key=lambda j:p.distance_squared_to(centers[j])) for p in points)
+    frames.append((centers,labels))
+    return tuple(points),tuple(frames)
+
+def cluster_projectiles(attack, age=None):
+    age=attack.age if age is None else age
+    t=max(0,min(1,(age-attack.warning)/attack.duration))
+    centers,labels=attack.cluster_frames[-1]
+    # Los datos permanecen fijos durante K-means; esta atracción es la animación.
+    return tuple((p.lerp(centers[j],t*t*(3-2*t)),j) for p,j in zip(attack.cluster_points,labels))
+
+def swept_cluster_damage(attack,point,radius,previous_age):
+    if not attack.active: return 0.0
+    before=cluster_projectiles(attack,max(previous_age,attack.warning))
+    now=cluster_projectiles(attack)
+    if any(distance_to_segment_squared(point,a,b)<=(radius+CLUSTER_POINT_RADIUS)**2 for (a,_),(b,_) in zip(before,now)):
+        return TIMING[CoursePattern.KMEANS][2]
+    return 0.0
+
+# Watershed por marcadores sobre un relieve digital: inundación prioritaria por
+# altura máxima del camino, con distancia geodésica para desempatar mesetas.
+WATERSHED_WIDTH=6
+WS_COLS,WS_ROWS=36,19
+
+def build_watershed(rng):
+    w,h=WS_COLS,WS_ROWS
+    relief=[]
+    phase=rng.uniform(0,tau)
+    for y in range(h):
+        for x in range(w):
+            relief.append(round(35+12*sin(x*.26+y*.21+phase)+10*cos(y*.42-x*.19+phase)+rng.randrange(7)))
+    markers=[]
+    for row in range(2):
+        for col in range(3):
+            x=rng.randrange(col*12+2,col*12+10)
+            y=rng.randrange(row*9+1,row*9+8)
+            markers.append(y*w+x)
+    labels=[-1]*(w*h); levels=[None]*(w*h); heap=[]
+    for i,k in enumerate(markers):
+        labels[k]=i; levels[k]=(-1,0)
+        heappush(heap,(-1,0,i,k))
+    marker_set=set(markers)
+    while heap:
+        height,dist,label,k=heappop(heap)
+        if levels[k]!=(height,dist) or labels[k]!=label: continue
+        x,y=k%w,k//w
+        for nx,ny in ((x-1,y),(x+1,y),(x,y-1),(x,y+1)):
+            if not (0<=nx<w and 0<=ny<h): continue
+            n=ny*w+nx
+            if n in marker_set: continue
+            key=(max(height,relief[n]),dist+1)
+            if levels[n] is None or key<levels[n]:
+                levels[n]=key; labels[n]=label; heappush(heap,(*key,label,n))
+    def corner(x,y): return Vector2(FIELD.left+FIELD.width*x/w,FIELD.top+FIELD.height*y/h)
+    edges=[]
+    for y in range(h):
+        for x in range(w):
+            k=y*w+x
+            if x+1<w and labels[k]!=labels[k+1]: edges.append((corner(x+1,y),corner(x+1,y+1)))
+            if y+1<h and labels[k]!=labels[k+w]: edges.append((corner(x,y+1),corner(x+1,y+1)))
+    # Rangos de inundación para mostrar la aparición progresiva de cuencas.
+    order=sorted(range(w*h),key=lambda k:levels[k]); ranks=[0]*(w*h)
+    for i,k in enumerate(order): ranks[k]=i/(w*h-1)
+    return tuple(labels),tuple(ranks),tuple(edges),tuple(corner(k%w+.5,k//w+.5) for k in markers)
+
+def watershed_state(attack):
+    # Dos inundaciones de 1.2 s, con aviso de frontera antes del daño.
+    if attack.age < 2.35:
+        return attack.basins[0], 1.7 <= attack.age < 2.35, min(1, attack.age / 1.2)
+    local = attack.age - 2.35
+    return attack.basins[1], 1.45 <= local < 2.35, min(1, local / 1.2)

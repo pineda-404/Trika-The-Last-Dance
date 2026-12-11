@@ -37,31 +37,12 @@ def movement_from_keys(keys: Sequence[bool] | Mapping[int, bool]) -> pygame.Vect
     return pygame.Vector2(int(right) - int(left), int(down) - int(up))
 
 
-def make_god_sound() -> pygame.mixer.Sound | None:
-    try:
-        if pygame.mixer.get_init() is None:
-            pygame.mixer.init(frequency=22050, size=-16, channels=1, buffer=512)
-        rate, sample_format, channels = pygame.mixer.get_init()
-        if sample_format != -16:
-            return None
-        duration = 0.36
-        samples = array("h")
-        for index in range(round(rate * duration)):
-            age = index / rate
-            envelope = min(1.0, age / 0.012) * (1 - age / duration) ** 1.5
-            chime = sin(tau * (430 * age + 510 * age**2)) + 0.44 * sin(tau * (660 * age + 615 * age**2))
-            sweep = 0.25 * sin(tau * (110 * age + 80 * age**2))
-            samples.extend([round(7200 * envelope * (chime + sweep))] * channels)
-        return pygame.mixer.Sound(buffer=samples)
-    except pygame.error:
-        return None
 
 
 def run_game(screen: pygame.Surface, background: pygame.Surface, boss: BossKind | None = None) -> None:
     world = World.for_encounter(boss) if boss else None
     paused = False
     clock = pygame.time.Clock()
-    god_sound = make_god_sound()
 
     while True:
         dt = clock.tick(TARGET_FPS) / 1000.0
@@ -95,8 +76,6 @@ def run_game(screen: pygame.Surface, background: pygame.Surface, boss: BossKind 
             if not paused:
                 god_activations = world.progression.god_activations
                 world.step(movement_from_keys(pygame.key.get_pressed()), dt)
-                if god_sound is not None and world.progression.god_activations > god_activations:
-                    god_sound.play()
             draw_world(screen, background, world)
             if paused:
                 draw_menu(screen, "Pausa", ("Reanudar", "Volver al inicio"))

@@ -13,16 +13,16 @@ from game.config import ARENA_HEIGHT, ARENA_SIZE, ARENA_WIDTH, BossKind, EnemyKi
 from game.entities import ArmorPiece, Boss, Enemy, EnemyPhase, FeedbackKind, FloatingNumber, MineGroup, Player, Projectile
 from game.entities import RGBChannel, SpawnWarning
 from game.final_boss import CHANNELS, AttackPhase, FinalAttack, FinalPattern, NetworkVariant
-from game.final_boss import DIFFUSION_WARNING, LASER_WIDTH, claw_marks, grid_cell, grid_cells, laser_segments
+from game.final_boss import LASER_WIDTH, grid_cell, grid_cells, laser_segments
 from game.progression import ProgressionState, TokenBrand, Upgrade
 from game.world import Outcome, World
 
 
 BACKGROUNDS = (
-    ("biblioteca", "Biblioteca", (43, 49, 58), (47, 53, 62)),
-    ("laboratorio", "Laboratorio", (30, 57, 66), (33, 64, 73)),
-    ("pasillo", "Pasillos", (62, 50, 59), (69, 55, 64)),
-    ("salon", "Salón del examen", (59, 54, 47), (66, 60, 51)),
+    ("subconsciente", "Subconsciente", (26, 31, 48), (30, 36, 54)),
+    ("subconsciente", "Subconsciente", (26, 31, 48), (30, 36, 54)),
+    ("subconsciente", "Subconsciente", (26, 31, 48), (30, 36, 54)),
+    ("sala5", "Sala 5", (59, 54, 47), (66, 60, 51)),
 )
 ASSET_ROOT = Path(__file__).resolve().parent.parent / "assets"
 GOD_GOLD = (255, 212, 113)
@@ -174,7 +174,8 @@ def draw_world(screen: pygame.Surface, background: pygame.Surface, world: World)
         icon = token_sprite(token.brand)
         screen.blit(icon, icon.get_rect(center=token.position))
     if world.progression.vaquita is not None:
-        draw_vaquita(screen, world.progression.vaquita.position, combat.elapsed)
+        vaquita = world.progression.vaquita
+        draw_vaquita(screen, vaquita.position, combat.elapsed, vaquita.end.x > vaquita.start.x)
     for coffee in world.progression.coffees:
         icon = coffee_sprite()
         screen.blit(icon, icon.get_rect(center=coffee.position))
@@ -216,7 +217,8 @@ def draw_world(screen: pygame.Surface, background: pygame.Surface, world: World)
                     and combat.elapsed + actor.shot_timer <= actor.legacy_until + 1e-9):
                 for entry in pixel_volley_origins(actor.pixel_volley):
                     pygame.draw.rect(screen, BUS_CYAN, (entry.x - 3, entry.y - 5, 6, 10), 1)
-            draw_enemy(screen, actor)
+            final_enraged = bool(combat.final_attack and combat.final_attack.enraged)
+            draw_enemy(screen, actor, enraged=final_enraged)
             if actor.kind == EnemyKind.PROFESSOR and actor.phase == EnemyPhase.WARNING:
                 center = actor.position - Vector2(0, actor.stats.radius + 12)
                 icon = ui_icon("profesor_punto_extra", 27)
@@ -249,11 +251,12 @@ def draw_world(screen: pygame.Surface, background: pygame.Surface, world: World)
             if outcome is None and combat.elapsed - enemy.spawned_at < cfg.BOSS_INTRO_TIME:
                 name = BOSS_LOOK[enemy.kind][0]
                 size = 64 if enemy.kind == BossKind.FINAL else 54
-                title = text_sprite(f"¡Apareció {name}!", size, (255, 148, 148))
-                rect = title.get_rect(midtop=(screen.get_width() // 2, 50))
-                frame = rect.inflate(36, 14)
-                pygame.draw.rect(screen, (27, 32, 43), frame, border_radius=6)
-                pygame.draw.rect(screen, (177, 65, 72), frame, 1, border_radius=6)
+                label = f"¡Apareció {name}!"
+                title = text_sprite(label, size, (255, 52, 60))
+                outline = text_sprite(label, size, (16, 10, 14))
+                rect = title.get_rect(midtop=(screen.get_width() // 2, 58))
+                for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2), (0, 3)):
+                    screen.blit(outline, rect.move(dx, dy))
                 screen.blit(title, rect)
     for number in combat.feedback:
         draw_number(screen, number)
@@ -263,7 +266,13 @@ def draw_world(screen: pygame.Surface, background: pygame.Surface, world: World)
         draw_tiger_transformation(screen, world)
         draw_clock(screen, world.elapsed_time)
         return
-    draw_centered_text(screen, BACKGROUNDS[world.phase][1], 27, (236, 234, 225), (640, 23))
+    room_name = BACKGROUNDS[world.phase][1]
+    room_text = text_sprite(room_name, 36, (255, 226, 72))
+    room_outline = text_sprite(room_name, 36, (18, 16, 22))
+    room_rect = room_text.get_rect(center=(640, 24))
+    for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2), (0, 3)):
+        screen.blit(room_outline, room_rect.move(dx, dy))
+    screen.blit(room_text, room_rect)
     if world.reward_remaining > 0 and world.last_reward is not None:
         draw_reward(screen, world.last_reward, world.player.tiger_form)
     if outcome is None:
@@ -407,26 +416,35 @@ def item_sprite(name: str, size: int) -> pygame.Surface | None:
     return pygame.transform.smoothscale(image, (size, size))
 
 
-def draw_vaquita(screen,position,elapsed):
-    x,y=map(round,position); glow=radial_glow(36,(108,244,172),100)
-    screen.blit(glow,glow.get_rect(center=position))
-    pygame.draw.ellipse(screen,(35,53,47),(x-23,y+9,46,13))
-    icon = item_sprite('vaquita', 64)
+def draw_vaquita(screen, position, elapsed, facing_right: bool = False):
+    x, y = map(round, position)
+    bob = round(sin(elapsed * 5.0) * 3)
+    glow = radial_glow(40, (108, 244, 172), 100)
+    screen.blit(glow, glow.get_rect(center=(x, y - 6 + bob)))
+    pygame.draw.ellipse(screen, (35, 53, 47), (x - 22, y + 17, 44, 12))
+    icon = item_sprite("vaquita", 68)
     if icon is not None:
-        screen.blit(icon,icon.get_rect(center=(x,y-5)))
+        if facing_right:
+            icon = pygame.transform.flip(icon, True, False)
+        screen.blit(icon, icon.get_rect(center=(x, y - 8 + bob)))
+        label_y = y - 44 + bob
     else:
         # Arte provisional, sustituible por PNG transparente del equipo.
-        pygame.draw.ellipse(screen,(242,234,214),(x-17,y-8,37,25))
-        pygame.draw.ellipse(screen,(52,47,49),(x+2,y-7,14,19))
-        for i,dx in enumerate((-12,11)):
-            stride=round(4*sin(elapsed*17+i*3.14159))
-            pygame.draw.ellipse(screen,(239,226,205),(x+dx+stride,y+7,7,11))
-        for dx in (-12,8): pygame.draw.ellipse(screen,(50,45,47),(x+dx,y-26,11,20))
-        pygame.draw.circle(screen,(246,239,221),(x-2,y-13),15)
-        pygame.draw.circle(screen,(59,48,48),(x-8,y-15),6)
-        for dx in (-7,6): pygame.draw.circle(screen,(23,24,29),(x+dx,y-15),2)
-        pygame.draw.ellipse(screen,(40,36,38),(x-5,y-8,8,5))
-    label=text_sprite('Vaquita +25 HP',20,(173,255,200)); screen.blit(label,label.get_rect(midbottom=(x,y-32)))
+        pygame.draw.ellipse(screen, (242, 234, 214), (x - 17, y - 8, 37, 25))
+        pygame.draw.ellipse(screen, (52, 47, 49), (x + 2, y - 7, 14, 19))
+        for i, dx in enumerate((-12, 11)):
+            stride = round(4 * sin(elapsed * 17 + i * 3.14159))
+            pygame.draw.ellipse(screen, (239, 226, 205), (x + dx + stride, y + 7, 7, 11))
+        for dx in (-12, 8):
+            pygame.draw.ellipse(screen, (50, 45, 47), (x + dx, y - 26, 11, 20))
+        pygame.draw.circle(screen, (246, 239, 221), (x - 2, y - 13), 15)
+        pygame.draw.circle(screen, (59, 48, 48), (x - 8, y - 15), 6)
+        for dx in (-7, 6):
+            pygame.draw.circle(screen, (23, 24, 29), (x + dx, y - 15), 2)
+        pygame.draw.ellipse(screen, (40, 36, 38), (x - 5, y - 8, 8, 5))
+        label_y = y - 32
+    label = text_sprite("Vaquita +25 HP", 20, (173, 255, 200))
+    screen.blit(label, label.get_rect(midbottom=(x, label_y)))
 
 
 def draw_god_pickup(screen: pygame.Surface, position: Vector2, elapsed: float) -> None:
@@ -743,23 +761,20 @@ def draw_final_pattern(screen: pygame.Surface, boss: Boss, attack: FinalAttack) 
             else:
                 pygame.draw.line(screen, color, start, end, LASER_WIDTH)
                 pygame.draw.line(screen, (255, 245, 224), start, end, 2)
-    elif attack.pattern == FinalPattern.DIFFUSION:
-        progress = 1 - attack.remaining / DIFFUSION_WARNING if warning else 1
-        for center, radius in claw_marks(attack):
-            if warning:
-                # Dispersión determinista que converge sobre la huella anunciada.
-                for i in range(32):
-                    offset = Vector2(radius * ((i * 13 % 31) / 31)**0.5 + 35 * (1 - progress), 0)
-                    spot = Vector2(center) + offset.rotate(i * 137.5)
-                    pygame.draw.circle(screen, (250, 186, 86), spot, 2)
-            if progress >= 0.55:
-                pygame.draw.circle(screen, (255, 186, 77) if warning else (255, 104, 59),
-                                   center, radius, 2 if warning else 0)
     elif attack.pattern == FinalPattern.GRID:
         for cell in grid_cells():
             rect = grid_cell(cell)
+            if warning and attack.grid_values is not None:
+                value = attack.grid_values[cell]
+                preview = pygame.Surface(rect.size, pygame.SRCALPHA)
+                preview.fill((value, value, value, 120))
+                screen.blit(preview, rect.topleft)
             tile = threshold_tile(rect.size, cell in attack.safe_cells, warning)
             screen.blit(tile, rect.topleft)
+            if warning and attack.grid_values is not None:
+                draw_centered_text(screen, str(attack.grid_values[cell]), 20, (225, 225, 225), (rect.centerx, rect.centery + 22))
+        if warning:
+            draw_centered_text(screen, "UMBRAL: 145", 24, (255, 220, 145), (cfg.PLAYFIELD_LEFT + 90, cfg.PLAYFIELD_TOP + 14))
 
 
 def draw_final_rage(screen: pygame.Surface, boss: Boss, elapsed: float) -> None:
@@ -969,13 +984,13 @@ def enemy_sprite(kind: EnemyKind, radius: int) -> pygame.Surface:
     return sprite
 
 
-def draw_enemy(screen: pygame.Surface, enemy: Enemy) -> None:
+def draw_enemy(screen: pygame.Surface, enemy: Enemy, enraged: bool = False) -> None:
     radius = enemy.stats.radius
     x, y = round(enemy.position.x), round(enemy.position.y)
     pygame.draw.ellipse(screen, (26, 31, 39), (x - radius + 2, y + radius - 10, 2 * radius - 4, 10))
     if isinstance(enemy, Boss):
         display_radius = round(radius * BOSS_VISUAL_SCALE.get(enemy.kind, 1.0))
-        sprite = boss_sprite(enemy.kind, display_radius)
+        sprite = boss_sprite(enemy.kind, display_radius, enraged=enraged if enemy.kind == BossKind.FINAL else False)
         screen.blit(sprite, sprite.get_rect(midbottom=(x, y + radius)))
         return
     if enemy.kind == EnemyKind.EXAM and enemy.phase == EnemyPhase.WARNING:
@@ -1005,18 +1020,29 @@ def draw_enemy(screen: pygame.Surface, enemy: Enemy) -> None:
 BOSS_LOOK = {
     BossKind.TU1: ("Diego el vago", (155, 110, 198)),
     BossKind.TU2: ("Diego el faltón", (220, 127, 87)),
-    BossKind.TU3: ("Diego el trabajador sin tiempo", (89, 179, 160)),
-    BossKind.FINAL: ("Profesor Final", (211, 183, 111)),
+    BossKind.TU3: ("Diego el chambeador", (89, 179, 160)),
+    BossKind.FINAL: ("el Profesor", (211, 183, 111)),
 }
 BOSS_VISUAL_SCALE = {BossKind.TU1: 1.15, BossKind.TU2: 1.19, BossKind.TU3: 1.23}
 
 
 @cache
-def boss_sprite(kind: BossKind, radius: int) -> pygame.Surface:
+def load_enemy_asset(filename: str, radius: int) -> pygame.Surface | None:
+    try:
+        image = pygame.image.load(ASSET_ROOT / "enemies" / filename).convert_alpha()
+    except (FileNotFoundError, pygame.error):
+        return None
+    size = 2 * radius
+    return pygame.transform.smoothscale(image, (size, size))
+
+
+@cache
+def boss_sprite(kind: BossKind, radius: int, enraged: bool = False) -> pygame.Surface:
     if kind in (BossKind.TU1, BossKind.TU2, BossKind.TU3):
         return character_sprite(kind.value, 2 * radius)
     if kind == BossKind.FINAL:
-        asset = load_enemy_sprite(kind, radius)
+        variant = "profesor_final_examen_v2.png" if enraged else "profesor_final_base_v2.png"
+        asset = load_enemy_asset(variant, radius) or load_enemy_sprite(kind, radius)
         if asset is not None:
             return asset
     sprite = pygame.Surface((64, 64), pygame.SRCALPHA)

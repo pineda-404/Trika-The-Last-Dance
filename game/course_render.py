@@ -7,6 +7,8 @@ import pygame
 from pygame import Vector2, Vector3
 
 from game import config as cfg
+from game.course_attacks import morph_tiles, gabor_danger, CLUSTER_RADIUS, CLUSTER_POINT_RADIUS, cluster_projectiles, watershed_state, WS_COLS, WS_ROWS, WATERSHED_WIDTH
+from game.course_attacks import mask_sectors
 from game.course_attacks import FIELD, JPEG_COLUMNS, JPEG_HOLD, JPEG_ROWS, KERNEL_CELL, KERNEL_GRID, MESH_TRIANGLES
 from game.course_attacks import METEOR_FLIGHT, METEOR_HOLD, VERTEX_COLORS
 from game.course_attacks import (SPHERE_START, SPHERE_END, CUBE_START, CUBE_END, PYRAMID_RISE,
@@ -52,6 +54,16 @@ def draw_course(screen: pygame.Surface, attack: CourseAttack, debug: bool = Fals
                 pygame.draw.circle(screen,(78,48,108),attack.origin,r,4)
                 pygame.draw.circle(screen,(204,168,255),attack.origin,r,2)
             draw_raster(screen, attack, debug)
+        elif attack.pattern == CoursePattern.KMEANS:
+            draw_kmeans(screen,attack)
+        elif attack.pattern == CoursePattern.WATERSHED:
+            draw_watershed(screen,attack)
+        elif attack.pattern == CoursePattern.TEMPLATE:
+            draw_template(screen,attack)
+        elif attack.pattern == CoursePattern.MORPH:
+            draw_morph(screen,attack)
+        elif attack.pattern == CoursePattern.GABOR:
+            draw_gabor(screen,attack)
         elif attack.pattern == CoursePattern.REGIONS:
             draw_regions(screen, attack, debug)
         elif attack.pattern == CoursePattern.METEORS:
@@ -218,7 +230,7 @@ def jpeg_background(path,quality,size):
 
 def draw_jpeg(screen,attack,debug):
     # El mapa permanece a escala original. El refugio se contrae por los cuatro lados.
-    name={cfg.BossKind.TU1:'biblioteca',cfg.BossKind.TU2:'laboratorio',cfg.BossKind.TU3:'pasillo',cfg.BossKind.FINAL:'salon'}[attack.owner]
+    name={cfg.BossKind.TU1:'subconsciente',cfg.BossKind.TU2:'subconsciente',cfg.BossKind.TU3:'subconsciente',cfg.BossKind.FINAL:'sala5'}[attack.owner]
     path=Path(__file__).resolve().parent.parent/'assets'/'backgrounds'/f'{name}.png'
     sec=attack.age-attack.warning
     safe=jpeg_refuge(attack); stage=sum(sec>=t for t in JPEG_STAGES)
@@ -362,6 +374,86 @@ def draw_footprint(surface,impact,color,width=0):
     else: pygame.draw.circle(surface,color,impact.center,impact.radius,width)
 
 
+def cube_projection(impact, ground, height_fraction):
+    """Proyección oblicua: el plano z=0 es exactamente la huella de colisión."""
+    edge=impact.radius*2**.5
+    # Evitar que el techo se recorte contra el límite superior del salón.
+    clearance=impact.center.y-edge/2-FIELD.top-4
+    projected_height=max(1,min(edge*.55,clearance))
+    return Vector2(ground)+Vector2(projected_height*.29,-projected_height)*height_fraction
+
+
+def draw_grounded_cube(screen,attack,impact,build,debug):
+    if build<=0:
+        return
+    # El OBJ está en (x,y,z), con y vertical negativa hacia arriba.
+    # Su base xz coincide con el cuadrado anunciado en el piso (sin rotación).
+    source,faces=load_obj('cube')
+    lo=min(v.y for v in source); hi=max(v.y for v in source)
+    half=impact.radius/2**.5
+    extent=max(max(abs(v.x),abs(v.z)) for v in source)
+    base=impact_footprint(impact)
+    grounds=[impact.center+Vector2(v.x,v.z)*(half/extent) for v in source]
+    heights=[(hi-v.y)/(hi-lo) for v in source]
+    vertices=[cube_projection(impact,g,min(build,h)) for g,h in zip(grounds,heights)]
+    roof=[cube_projection(impact,g,build) for g in base]
+    # Dibujar en un lienzo local para evitar superficies de pantalla completa por cubo.
+    x0=int(min(v.x for v in vertices))-12; y0=int(min(v.y for v in vertices))-12
+    w=int(max(v.x for v in vertices))-x0+14; h=int(max(v.y for v in vertices))-y0+14
+    origin=Vector2(x0,y0)
+    def local(v): return v-origin
+    layer=pygame.Surface((w,h),pygame.SRCALPHA)
+    # Las caras traseras se dibujan primero; los rayos se componen dentro de la celda.
+    back_faces=[]; front_faces=[]; top_faces=[]
+    for f in faces:
+        if all(heights[i]==0 for i in f): continue
+        poly=tuple(local(vertices[i]) for i in f)
+        if all(heights[i]==1 for i in f): top_faces.append(poly)
+        elif all(source[i].z==extent for i in f) or all(source[i].x==-extent for i in f): front_faces.append(poly)
+        else: back_faces.append(poly)
+    for poly in back_faces:
+        pygame.draw.polygon(layer,(88,121,185,78),poly)
+    screen.blit(layer,(x0,y0))
+    layer.fill((0,0,0,0))
+    # El techo y el frente son translúcidos: no ocultan los rayos ni al jugador.
+    for poly in top_faces:
+        pygame.draw.polygon(layer,(159,189,242,65),poly)
+    for poly in front_faces:
+        pygame.draw.polygon(layer,(112,145,206,45),poly)
+    screen.blit(layer,(x0,y0))
+    beam,active=cube_beam_state(attack,impact)
+    if beam is not None and build>=1:
+        idx=min(2,int((attack.age-CUBE_START)/((CUBE_END-CUBE_START)/3)))
+        a,b=beam
+        # Los extremos se anclan en las paredes; los tres pulsos cruzan el volumen.
+        # La huella de daño es la proyección vertical del mismo segmento sobre el piso.
+        levels=((.32,.69),(.70,.32),(.47,.47))
+        ha,hb=levels[idx]
+        start=cube_projection(impact,a,ha); end=cube_projection(impact,b,hb)
+        # Guía discreta sobre el piso para indicar dónde debe esquivar el jugador.
+        layer.fill((0,0,0,0))
+        pygame.draw.line(layer,(245,143,193,62 if active else 42),local(a),local(b),round(OBJ_BEAM_RADIUS*2) if active else 2)
+        screen.blit(layer,(x0,y0))
+        layer.fill((0,0,0,0))
+        pygame.draw.line(layer,(227,82,153,85 if active else 36),local(start),local(end),12 if active else 4)
+        pygame.draw.line(layer,(255,127,185,255) if active else (255,210,142,220),local(start),local(end),4 if active else 2)
+        if active: pygame.draw.line(layer,(255,224,242,255),local(start),local(end),1)
+        for endpoint in (start,end):
+            pygame.draw.circle(layer,(255,171,215,240),local(endpoint),5 if active else 3)
+        screen.blit(layer,(x0,y0))
+        if debug and active:
+            pygame.draw.line(screen,(255,225,190),a,b,round(OBJ_BEAM_RADIUS*2))
+    # Aristas físicas del OBJ: base, techo y cuatro columnas que nacen del suelo.
+    # Se muestran al final, por delante del rayo, para dar continuidad a la jaula.
+    layer.fill((0,0,0,0))
+    pygame.draw.lines(layer,(168,198,247,200),True,[local(v) for v in base],2)
+    pygame.draw.lines(layer,(199,226,255,245),True,[local(v) for v in roof],2)
+    for bottom,top in zip(base,roof):
+        pygame.draw.line(layer,(177,208,255,230),local(bottom),local(top),2)
+        pygame.draw.circle(layer,(216,236,255,235),local(top),3)
+    screen.blit(layer,(x0,y0))
+
+
 def draw_meteors(screen,attack,debug):
     age=attack.age
     if age<0: return
@@ -411,7 +503,8 @@ def draw_meteors(screen,attack,debug):
             angle=impact.angle+(length1-length2)/max(1,impact.radius)*180/pi
             pos=ground+Vector2(0,-scale*.55)
         elif name=='cube':
-            scale=impact.radius*.64; angle=impact.angle+age*17; pos=center+Vector2(0,-scale*.65)
+            draw_grounded_cube(screen,attack,impact,build,debug)
+            continue
         else:
             scale=impact.radius*.72; angle=impact.angle+max(0,age-PYRAMID_RISE)*185
             pos=center+Vector2(0,-scale*.8-pyramid_height(age))
@@ -425,20 +518,7 @@ def draw_meteors(screen,attack,debug):
             if build<1:
                 y=pos.y+scale-2*scale*build
                 pygame.draw.line(screen,tint,(pos.x-scale*.75,y),(pos.x+scale*.75,y),2)
-        if name=='cube':
-            # Rayos en el plano del piso, visibles sobre las caras translúcidas.
-            beam,active=cube_beam_state(attack,impact)
-            for a,b in cube_beams(impact):
-                delta=b-a
-                for j in range(0,max(1,int(delta.length()/14))):
-                    q=a+delta*j/max(1,int(delta.length()/14))
-                    pygame.draw.line(screen,(127,118,185),q,q+delta*.035,1)
-            if beam:
-                a,b=beam
-                pygame.draw.line(screen,(109,44,82),a,b,round(OBJ_BEAM_RADIUS*2) if active else 4)
-                pygame.draw.line(screen,(255,131,189) if active else (250,207,142),a,b,4 if active else 2)
-                if debug and active: pygame.draw.line(screen,(255,225,190),a,b,round(OBJ_BEAM_RADIUS*2))
-        elif name=='pyramid' and age>=PYRAMID_HIT:
+        if name=='pyramid' and age>=PYRAMID_HIT:
             life=(age-PYRAMID_HIT)/(PYRAMID_END-PYRAMID_HIT)
             pygame.draw.circle(screen,(255,205,125),center,max(4,round(impact.radius*life)),3)
             for j in range(16):
@@ -451,18 +531,16 @@ def draw_meteors(screen,attack,debug):
 
 
 def draw_mask(screen,attack,debug):
-    colors=((69,200,146),(244,68,100),(242,194,67),(84,155,235)); names=('SEGURO','DAÑO','LENTO','NEUTRAL')
-    layer=pygame.Surface(screen.get_size(),pygame.SRCALPHA); font=pygame.font.Font(None,19)
-    reveal=min(1,attack.age/attack.warning)
-    for t in attack.tiles:
-        if t.rect.centerx>FIELD.left+FIELD.width*reveal: continue
-        color=colors[t.group]; pygame.draw.rect(layer,(*color,64 if attack.active else 27),t.rect); pygame.draw.rect(layer,(*color,130),t.rect,1)
-        label=font.render(names[t.group],True,color); layer.blit(label,label.get_rect(center=t.rect.center))
+    layer=pygame.Surface(screen.get_size(),pygame.SRCALPHA)
+    layer.set_clip(FIELD)
+    phase=(max(0,attack.age-attack.warning)%.9)/.9
+    for vertices,status in mask_sectors(attack):
+        if status=='red': color=(255,53,69); alpha=130
+        elif status=='warn': color=(255,205,75); alpha=round(65+35*sin(attack.age*12)**2+25*phase)
+        else: color=(205,173,83); alpha=19
+        pygame.draw.polygon(layer,(*color,alpha),vertices)
+        pygame.draw.polygon(layer,(*color,150 if status!='safe' else 42),vertices,2)
     screen.blit(layer,(0,0))
-    if debug and attack.active:
-        for t in attack.tiles:
-            if t.group==1: pygame.draw.rect(screen,(255,230,180),t.rect,2)
-    if not attack.active: pygame.draw.line(screen,(160,245,255),(FIELD.left+FIELD.width*reveal,FIELD.top),(FIELD.left+FIELD.width*reveal,FIELD.bottom),3)
 
 
 def draw_clones(screen,attack,debug,draw_sprites=True):
@@ -495,3 +573,123 @@ def draw_latent(screen,attack,debug):
         color=(90,218,255) if i<12 else (231,132,255)
         pygame.draw.circle(screen,tuple(v//3 for v in color),p,12); pygame.draw.circle(screen,color,p,7 if attack.active else 3); pygame.draw.circle(screen,(255,248,240),p,2)
     label=pygame.font.Font(None,23).render(f'z = {attack.z:+.2f}',True,(215,187,255)); screen.blit(label,attack.origin+(18,-45))
+
+
+PATTERNS=(((0,0),(0,1),(0,2),(1,2),(2,2)),((0,0),(1,0),(2,0),(1,1),(1,2)),((1,0),(0,1),(1,1),(2,1),(1,2)),((0,0),(1,0),(2,0),(2,1),(2,2)),((0,0),(1,0),(2,0),(0,1),(2,1),(0,2),(1,2),(2,2)))
+def draw_symbol(screen,center,kind,color,size):
+    for x,y in PATTERNS[kind]:
+        pygame.draw.rect(screen,color,(center[0]+(x-1.5)*size,center[1]+(y-1.5)*size,size-2,size-2))
+
+def draw_template(screen,attack):
+    layer=pygame.Surface(screen.get_size(),pygame.SRCALPHA)
+    scan_time=2.8
+    # La columna de plantillas recorre las ocho columnas, de centro a centro.
+    rows=sorted({t.rect.centery for t in attack.tiles})
+    columns=sorted({t.rect.centerx for t in attack.tiles})
+    scan_x=columns[0]+(columns[-1]-columns[0])*min(1,attack.age/scan_time)
+    pulse=.5+.5*sin(attack.age*8)
+    for t in attack.tiles:
+        match=t.group==attack.template_target
+        marked=match and (t.rect.centerx<=scan_x+0.01 or attack.active)
+        color=(255,65,80) if attack.active and match else (255,207,85) if marked else (155,175,194)
+        alpha=115 if attack.active and match else round(55+55*pulse) if marked else 16
+        pygame.draw.rect(layer,(*color,alpha),t.rect)
+        pygame.draw.rect(layer,(*color,235 if marked else 100),t.rect,3 if marked else 1)
+        draw_symbol(layer,t.rect.center,t.group,(*color,245 if marked else 150),12)
+    if attack.age<scan_time:
+        width=attack.tiles[0].rect.width
+        strip=pygame.Rect(round(scan_x-width/2),FIELD.top,width,FIELD.height)
+        pygame.draw.rect(layer,(70,205,235,30),strip)
+        pygame.draw.rect(layer,(115,225,255,210),strip,2)
+        for y in rows:
+            # Fondo compacto para que la plantilla móvil no se confunda con la original.
+            box=pygame.Rect(0,0,44,44); box.center=(round(scan_x),y)
+            pygame.draw.rect(layer,(19,36,49,235),box,border_radius=4)
+            pygame.draw.rect(layer,(115,225,255,230),box,1,border_radius=4)
+            draw_symbol(layer,(round(scan_x),y),attack.template_target,(150,240,255,255),12)
+    screen.blit(layer,(0,0))
+
+
+def draw_morph(screen,attack):
+    layer=pygame.Surface(screen.get_size(),pygame.SRCALPHA)
+    for rect in morph_tiles(attack):
+        color=(255,65,80) if attack.active else (255,204,90)
+        pygame.draw.rect(layer,(*color,180),rect.inflate(-1,-1))
+        pygame.draw.rect(layer,(*color,255),rect.inflate(-1,-1),1)
+    screen.blit(layer,(0,0))
+
+@lru_cache(maxsize=2)
+def gabor_texture(active):
+    # Textura analítica en coordenadas locales, con bordes suavizados antes de rotar.
+    step=2; w,h=321,381
+    small=pygame.Surface((w,h),pygame.SRCALPHA)
+    xs=[(x-(w-1)/2)*step for x in range(w)]
+    ys=[(y-(h-1)/2)*step for y in range(h)]
+    ex=[exp(-.5*(x/190)**2) for x in xs]; ey=[exp(-.5*(y/235)**2) for y in ys]
+    waves=[cos(x*tau/120) for x in xs]
+    color=(255,65,85) if active else (255,205,95)
+    for y,vy in enumerate(ey):
+        for x,vx in enumerate(ex):
+            env=vx*vy; wave=waves[x]
+            edge=max(0,min(1,(env-.30)/.04))*max(0,min(1,(wave-.37)/.10))
+            if edge: small.set_at((x,y),(*color,round(edge*((95+150*env*wave) if active else (65+110*env*wave)))))
+    return pygame.transform.smoothscale(small,(w*step,h*step))
+
+def draw_gabor(screen,attack):
+    texture=gabor_texture(attack.active)
+    for i,seed in enumerate(attack.seeds):
+        angle=attack.angle+45*i+attack.progress*35*attack.direction
+        image=pygame.transform.rotozoom(texture,-angle,1)
+        screen.blit(image,image.get_rect(center=seed))
+
+
+def draw_kmeans(screen,attack):
+    colors=((255,72,84),(75,239,133),(83,155,255))
+    age=attack.age; frames=attack.cluster_frames
+    layer=pygame.Surface(screen.get_size(),pygame.SRCALPHA)
+    final,labels=frames[-1]
+    if not attack.active:
+        stage=min(2,int(age/(attack.warning/3)))
+        f=max(0,min(1,age/(attack.warning/3)-stage))
+        centers,assignments=frames[stage]
+        centers=tuple(a.lerp(b,f) for a,b in zip(centers,frames[stage+1][0]))
+        for p,j in zip(attack.cluster_points,assignments):
+            pygame.draw.line(layer,(*colors[j],65),p,centers[j],1)
+            pygame.draw.circle(layer,(*colors[j],235),p,CLUSTER_POINT_RADIUS)
+            pygame.draw.circle(layer,(255,220,120,210),p,CLUSTER_POINT_RADIUS+2,1)
+        for j,c in enumerate(centers):
+            pygame.draw.circle(layer,(*colors[j],235),c,15,3)
+            pygame.draw.circle(layer,(255,221,110,210),c,21,1)
+    else:
+        for j,c in enumerate(final):
+            pygame.draw.circle(layer,(18,24,37,190),c,17)
+            pygame.draw.circle(layer,(*colors[j],215),c,17,3)
+        for p,j in cluster_projectiles(attack):
+            pygame.draw.circle(layer,(255,72,77,190),p,CLUSTER_POINT_RADIUS+2)
+            pygame.draw.circle(layer,(*colors[j],255),p,CLUSTER_POINT_RADIUS)
+            pygame.draw.circle(layer,(255,244,222,230),p,2)
+    screen.blit(layer,(0,0))
+
+
+def draw_watershed(screen,attack):
+    basin,live,fraction=watershed_state(attack)
+    labels,ranks,edges,markers=basin
+    colors=((72,155,205),(102,179,150),(154,125,207),(103,155,170),(170,147,100),(113,129,193))
+    layer=pygame.Surface(screen.get_size(),pygame.SRCALPHA)
+    for y in range(WS_ROWS):
+        for x in range(WS_COLS):
+            i=y*WS_COLS+x
+            if ranks[i]>fraction: continue
+            a=FIELD.left+FIELD.width*x//WS_COLS; b=FIELD.left+FIELD.width*(x+1)//WS_COLS
+            c=FIELD.top+FIELD.height*y//WS_ROWS; d=FIELD.top+FIELD.height*(y+1)//WS_ROWS
+            pygame.draw.rect(layer,(*colors[labels[i]],47),(a,c,b-a,d-c))
+    for p in markers: pygame.draw.circle(layer,(185,216,232,200),p,4)
+    # El mismo conjunto de segmentos se usa para pintar y calcular el daño.
+    if live or fraction>=1:
+        color=(255,65,78,230) if live else (255,207,85,210)
+        for a,b in edges:
+            pygame.draw.line(layer,color,a,b,WATERSHED_WIDTH*2 if live else 3)
+            if live:
+                pygame.draw.circle(layer,color,a,WATERSHED_WIDTH)
+                pygame.draw.circle(layer,color,b,WATERSHED_WIDTH)
+    screen.blit(layer,(0,0))
