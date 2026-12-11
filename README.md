@@ -1,6 +1,6 @@
 # Trika: El último baile
 
-Juego arcade 2D de acción y supervivencia en hecho en Pygame inspirado en *Brotato* y *Vampire Survivors*.
+Juego arcade 2D de acción y supervivencia hecho en Pygame inspirado en *Brotato* y *Vampire Survivors*.
 La historia consiste en una línea paralela en donde Diego ha jalado tres veces el curso de Computación Gráfica (el autor toca madera mientras escribe estas lineas) y vuelve de sus vacaciones de un año para poder afrontar su última oportunidad de pasar el curso o irse para siempre de la UNI.
 
 ## Integrantes
@@ -69,7 +69,7 @@ python main.py
     </td>
     <td align="center">
       <img src="assets/characters/tu3.png" width="88" alt="Diego el Chambeador"><br>
-      <sub><b>Diego Sin Tiempo</b></sub>
+      <sub><b>Diego Chambeador</b></sub>
     </td>
   </tr>
   <tr>
@@ -87,7 +87,7 @@ python main.py
     </td>
     <td align="center">
       <img src="assets/enemies/sin_tokens.png" width="88" alt="Sin Tokens"><br>
-      <sub><b>Sin Tokens</b></sub>
+      <sub><b>PC sin Tokens</b></sub>
     </td>
     <td align="center">
       <img src="assets/enemies/deadline.png" width="88" alt="Deadline"><br>
