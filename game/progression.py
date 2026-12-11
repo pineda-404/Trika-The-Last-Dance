@@ -2,6 +2,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from random import Random
+from math import pi, sin
+
+from game.course_attacks import course_damage
 
 from pygame import Vector2
 
@@ -31,6 +34,15 @@ class HealingCoffee:
 
 
 @dataclass
+class VaquitaPickup:
+    position: Vector2
+    start: Vector2
+    end: Vector2
+    bend: float
+    remaining: float = cfg.VAQUITA_LIFETIME
+
+
+@dataclass
 class GodPickup:
     position: Vector2
     expires_at: float | None = None
@@ -52,6 +64,10 @@ class ProgressionState:
     god_random_spawned: bool = False
     god_reward_spawned: bool = False
     god_activations: int = 0
+    vaquita: VaquitaPickup | None = None
+    vaquita_stages: set[int] = field(default_factory=set)
+    vaquita_last_at: float = float("-inf")
+    vaquita_collected: int = 0
 
     @property
     def xp_needed(self) -> int:
@@ -229,3 +245,39 @@ def apply_upgrade(player: Player, upgrade: Upgrade) -> None:
             player.hp = min(player.max_hp, player.hp + cfg.UPGRADE_MAX_HP_INCREASE)
         case Upgrade.RUN_TO_EXAM:
             player.speed += cfg.PLAYER_SPEED * cfg.UPGRADE_SPEED_INCREASE
+
+def step_vaquita(state: ProgressionState, player: Player, dt: float, rng: Random, stage: int, combat) -> None:
+    dog = state.vaquita
+    if dog is not None:
+        if player.position.distance_to(dog.position) > cfg.VAQUITA_RADIUS:
+            dog.remaining = max(0, dog.remaining - dt)
+            progress = 1 - dog.remaining / cfg.VAQUITA_LIFETIME
+            dog.position = dog.start.lerp(dog.end, progress)
+            dog.position.y += dog.bend * sin(pi * progress)
+        if player.position.distance_to(dog.position) <= cfg.VAQUITA_RADIUS:
+            player.hp = min(player.max_hp, player.hp + cfg.VAQUITA_HP)
+            state.vaquita_collected += 1
+            state.vaquita = None
+        elif dog.remaining == 0:
+            state.vaquita = None
+        return
+
+    if (player.hp >= player.max_hp * cfg.VAQUITA_THRESHOLD or stage in state.vaquita_stages
+            or len(state.vaquita_stages) >= cfg.VAQUITA_MAX_APPEARANCES
+            or combat.elapsed - state.vaquita_last_at < cfg.VAQUITA_COOLDOWN):
+        return
+    left, right = cfg.PLAYFIELD_LEFT + 22, cfg.PLAYFIELD_RIGHT - 22
+    top, bottom = cfg.PLAYFIELD_TOP + 60, cfg.PLAYFIELD_BOTTOM - 60
+    for _ in range(48):
+        x1, x2 = rng.choice(((left, right), (right, left)))
+        y = max(top, min(bottom, player.position.y + rng.uniform(-115, 115)))
+        start = Vector2(x1, y)
+        if combat.course_attack and course_damage(combat.course_attack, start, 24) > 0:
+            continue
+        if any(start.distance_to(e.position) < e.stats.radius + 35 for e in combat.enemies):
+            continue
+        end = Vector2(x2, max(top, min(bottom, y + rng.uniform(-100, 100))))
+        state.vaquita = VaquitaPickup(start.copy(), start, end, rng.uniform(-30, 30))
+        state.vaquita_stages.add(stage)
+        state.vaquita_last_at = combat.elapsed
+        return

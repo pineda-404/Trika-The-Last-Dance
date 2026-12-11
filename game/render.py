@@ -175,11 +175,13 @@ def draw_world(screen: pygame.Surface, background: pygame.Surface, world: World)
             label = value.get_rect(midtop=token.position + Vector2(0, 12))
             pygame.draw.rect(screen, (25, 33, 48), label.inflate(6, 1), border_radius=3)
             screen.blit(value, label)
+    if world.progression.vaquita is not None:
+        draw_vaquita(screen, world.progression.vaquita.position, combat.elapsed)
     for coffee in world.progression.coffees:
         icon = coffee_sprite()
         screen.blit(icon, icon.get_rect(center=coffee.position))
     if outcome is None:
-        elapsed = cfg.COMBAT_TIME_LIMIT - world.time_remaining
+        elapsed = world.elapsed_time
         for pickup in world.progression.god_pickups:
             if pickup.expires_at is None or elapsed < pickup.expires_at:
                 draw_god_pickup(screen, pickup.position, combat.elapsed)
@@ -266,11 +268,10 @@ def draw_world(screen: pygame.Surface, background: pygame.Surface, world: World)
     elif outcome == Outcome.EXPELLED:
         screen.blit(modal_shade(), (0, 0))
         draw_centered_text(screen, "EXPULSADO", 62, (245, 232, 228), (640, 328))
-        reason = "Se agotó el tiempo" if world.time_remaining == 0 else "Se agotó la vida"
-        draw_centered_text(screen, reason, 28, (225, 209, 210), (640, 382))
+        draw_centered_text(screen, "Se agotó la vida", 28, (225, 209, 210), (640, 382))
     elif outcome is None and world.progression.upgrade_pending:
         draw_upgrade_menu(screen, world.progression, world.player)
-    draw_clock(screen, world.time_remaining)
+    draw_clock(screen, world.elapsed_time)
 
 
 @cache
@@ -280,17 +281,8 @@ def character_sprite(name: str, size: int) -> pygame.Surface:
 
 
 @cache
-def player_sprite(pieces: frozenset[ArmorPiece], left: bool, flash: bool, opacity: int) -> pygame.Surface:
-    tiger = len(pieces) == len(ArmorPiece)
+def player_sprite(tiger: bool, left: bool, flash: bool, opacity: int) -> pygame.Surface:
     sprite = character_sprite("diego_tigre" if tiger else "diego", 62 if tiger else 54).copy()
-    if not tiger:
-        gold = (242, 177, 72)
-        if ArmorPiece.HELMET in pieces:
-            pygame.draw.arc(sprite, gold, (14, 2, 28, 23), 0, 3.14, 3)
-            pygame.draw.polygon(sprite, gold, ((15, 11), (15, 2), (21, 6)))
-            pygame.draw.polygon(sprite, gold, ((34, 6), (40, 2), (40, 11)))
-        if ArmorPiece.CHEST in pieces:
-            pygame.draw.polygon(sprite, gold, ((20, 33), (34, 33), (32, 40), (27, 43), (22, 40)))
     if left:
         sprite = pygame.transform.flip(sprite, True, False)
     if flash:
@@ -307,7 +299,7 @@ def draw_player(screen: pygame.Surface, player: Player, aim: Vector2, hurt_remai
     opacity = 255
     if hurt_remaining > 0 and not flash:
         opacity = 125 if int((hurt_age - cfg.PLAYER_FLASH_TIME) * 12) % 2 == 0 else 185
-    sprite = player_sprite(frozenset(player.pieces), player.facing.x < 0, flash, opacity)
+    sprite = player_sprite(player.tiger_form, player.facing.x < 0, flash, opacity)
     feet_y = y + player.radius
     pygame.draw.ellipse(screen, (26, 31, 39), (x - 16, feet_y - 7, 32, 8))
     screen.blit(sprite, sprite.get_rect(midbottom=(x, feet_y)))
@@ -342,15 +334,50 @@ def radial_glow(radius: int, color: tuple[int, int, int], strength: int) -> pyga
     return glow
 
 
+@cache
+def item_sprite(name: str, size: int) -> pygame.Surface | None:
+    try:
+        image = pygame.image.load(ASSET_ROOT / "items" / f"{name}.png").convert_alpha()
+    except (FileNotFoundError, pygame.error):
+        return None
+    return pygame.transform.smoothscale(image, (size, size))
+
+
+def draw_vaquita(screen,position,elapsed):
+    x,y=map(round,position); glow=radial_glow(36,(108,244,172),100)
+    screen.blit(glow,glow.get_rect(center=position))
+    pygame.draw.ellipse(screen,(35,53,47),(x-23,y+9,46,13))
+    icon = item_sprite('vaquita', 64)
+    if icon is not None:
+        screen.blit(icon,icon.get_rect(center=(x,y-5)))
+    else:
+        # Arte provisional, sustituible por PNG transparente del equipo.
+        pygame.draw.ellipse(screen,(242,234,214),(x-17,y-8,37,25))
+        pygame.draw.ellipse(screen,(52,47,49),(x+2,y-7,14,19))
+        for i,dx in enumerate((-12,11)):
+            stride=round(4*sin(elapsed*17+i*3.14159))
+            pygame.draw.ellipse(screen,(239,226,205),(x+dx+stride,y+7,7,11))
+        for dx in (-12,8): pygame.draw.ellipse(screen,(50,45,47),(x+dx,y-26,11,20))
+        pygame.draw.circle(screen,(246,239,221),(x-2,y-13),15)
+        pygame.draw.circle(screen,(59,48,48),(x-8,y-15),6)
+        for dx in (-7,6): pygame.draw.circle(screen,(23,24,29),(x+dx,y-15),2)
+        pygame.draw.ellipse(screen,(40,36,38),(x-5,y-8,8,5))
+    label=text_sprite('Vaquita +25 HP',20,(173,255,200)); screen.blit(label,label.get_rect(midbottom=(x,y-32)))
+
+
 def draw_god_pickup(screen: pygame.Surface, position: Vector2, elapsed: float) -> None:
     x, y = position + Vector2(0, sin(elapsed * 5) * 3)
     glow = radial_glow(43, GOD_GOLD, 120)
     screen.blit(glow, glow.get_rect(center=(x, y)))
-    points = ((x, y - 17), (x + 18, y), (x, y + 17), (x - 18, y))
-    pygame.draw.polygon(screen, (120, 70, 35), points)
-    pygame.draw.polygon(screen, GOD_GOLD, points, 3)
-    pygame.draw.circle(screen, (255, 232, 161), (x, y), 10)
-    draw_centered_text(screen, "20", 17, (58, 42, 34), (round(x), round(y)))
+    sprite = item_sprite("modo_god", 42)
+    if sprite is not None:
+        screen.blit(sprite, sprite.get_rect(center=(round(x), round(y))))
+    else:
+        points = ((x, y - 17), (x + 18, y), (x, y + 17), (x - 18, y))
+        pygame.draw.polygon(screen, (120, 70, 35), points)
+        pygame.draw.polygon(screen, GOD_GOLD, points, 3)
+        pygame.draw.circle(screen, (255, 232, 161), (x, y), 10)
+        draw_centered_text(screen, "20", 17, (58, 42, 34), (round(x), round(y)))
     draw_centered_text(screen, "Modo God", 18, GOD_GOLD, (round(x), round(y + 27)))
 
 
@@ -1055,33 +1082,47 @@ def draw_pause_stats(screen: pygame.Surface, player: Player, state: ProgressionS
         screen.blit(text_sprite(label, 23, (176, 204, 222)), (panel.left + 18, y))
         number = text_sprite(value, 23, (240, 247, 250))
         screen.blit(number, number.get_rect(topright=(panel.right - 18, y)))
-    draw_centered_text(screen, "Equipo", 24, (249, 227, 167), (panel.centerx, 460))
+    draw_centered_text(screen, "Poderes", 24, (249, 227, 167), (panel.centerx, 460))
     draw_armor_status(screen, player)
 
 
-PIECE_NAMES = {ArmorPiece.HELMET: "Casco de tigre", ArmorPiece.CHEST: "Pechera de tigre",
-               ArmorPiece.BOOTS: "Botas y cola de tigre"}
+REWARD_TEXT = {
+    ArmorPiece.HELMET: ("Mouse orbital + Rebote", "+25 % daño · 1/3 Diegos"),
+    ArmorPiece.CHEST: ("Minas Supr + Resistencia", "−20 % daño recibido · 2/3 Diegos"),
+    ArmorPiece.BOOTS: ("Velocidad + Impulso", "+20 % velocidad · 3/3 Diegos"),
+}
 
 
 def draw_armor_status(screen: pygame.Surface, player: Player) -> None:
+    marks = ("Mouse", "Mina Supr", "Forma Tigre")
     for index, piece in enumerate(ArmorPiece):
         slot = pygame.Rect(840 + index * 100, 481, 94, 26)
-        owned = piece in player.pieces
+        owned = player.tiger_form if index == 2 else (piece in player.pieces)
         gold = (246, 184, 82) if owned else (122, 130, 139)
         pygame.draw.rect(screen, (30, 34, 43), slot, border_radius=6)
         pygame.draw.rect(screen, gold, slot, 1, border_radius=6)
-        mark = ("Casco", "Pechera", "Botas y cola")[index]
-        draw_centered_text(screen, mark, 16, gold, slot.center)
+        draw_centered_text(screen, marks[index], 16, gold, slot.center)
 
 
 def draw_reward(screen: pygame.Surface, piece: ArmorPiece, tiger_form: bool) -> None:
-    title = "Forma tigre" if tiger_form else PIECE_NAMES[piece]
-    panel = pygame.Rect(472, 630, 336, 51)
+    if tiger_form:
+        title = "Forma Tigre"
+        panel = pygame.Rect(0, 0, 280, 48)
+        panel.midtop = (640, 628)
+        pygame.draw.rect(screen, (34, 34, 44), panel, border_radius=11)
+        pygame.draw.rect(screen, (231, 175, 83), panel, 2, border_radius=11)
+        draw_centered_text(screen, title, 28, (255, 223, 146), panel.center)
+        return
+    title, subtitle = REWARD_TEXT[piece]
+    title_w = text_sprite(title, 26, (255, 223, 146)).get_width()
+    sub_w = text_sprite(subtitle, 19, (238, 230, 217)).get_width()
+    width = max(360, title_w + 40, sub_w + 40)
+    panel = pygame.Rect(0, 0, width, 54)
+    panel.midtop = (640, 624)
     pygame.draw.rect(screen, (34, 34, 44), panel, border_radius=11)
     pygame.draw.rect(screen, (231, 175, 83), panel, 2, border_radius=11)
-    subtitle = "Los tres espíritus se unen" if tiger_form else "El espíritu de Diego te entrega una pieza"
-    draw_centered_text(screen, title, 25, (255, 223, 146), (640, 646))
-    draw_centered_text(screen, subtitle, 19, (238, 230, 217), (640, 666))
+    draw_centered_text(screen, title, 26, (255, 223, 146), (640, panel.top + 18))
+    draw_centered_text(screen, subtitle, 19, (238, 230, 217), (640, panel.top + 38))
 
 
 @lru_cache(maxsize=256)
@@ -1098,6 +1139,14 @@ def draw_centered_text(
 
 @cache
 def token_sprite(brand: TokenBrand) -> pygame.Surface:
+    asset_name = {
+        TokenBrand.CHATGPT: "chatgpt",
+        TokenBrand.CLAUDE: "claude",
+        TokenBrand.GEMINI: "gemini",
+    }[brand]
+    asset = item_sprite(asset_name, 26)
+    if asset is not None:
+        return asset
     text, color = {
         TokenBrand.CHATGPT: ("GPT", (150, 231, 201)),
         TokenBrand.CLAUDE: ("CL", (253, 193, 151)),
@@ -1112,6 +1161,9 @@ def token_sprite(brand: TokenBrand) -> pygame.Surface:
 
 @cache
 def coffee_sprite() -> pygame.Surface:
+    asset = item_sprite("cafe", 30)
+    if asset is not None:
+        return asset
     icon = pygame.Surface((26, 30), pygame.SRCALPHA)
     pygame.draw.ellipse(icon, (26, 31, 39), (1, 24, 24, 5))
     pygame.draw.rect(icon, (251, 204, 146), (16, 11, 9, 10), width=3, border_radius=3)
@@ -1121,8 +1173,8 @@ def coffee_sprite() -> pygame.Surface:
     return icon
 
 
-def draw_clock(screen: pygame.Surface, time_remaining: float) -> None:
-    minutes, seconds = divmod(ceil(time_remaining), 60)
+def draw_clock(screen: pygame.Surface, elapsed_time: float) -> None:
+    minutes, seconds = divmod(int(elapsed_time), 60)
     clock_label = text_sprite(f"{minutes}:{seconds:02}", 34, (239, 240, 238))
     clock_rect = clock_label.get_rect(topright=(ARENA_WIDTH - 22, 19))
     pygame.draw.rect(screen, (26, 31, 39), clock_rect.inflate(24, 12), border_radius=6)

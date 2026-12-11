@@ -73,7 +73,7 @@ CHARGED_PIXEL_REACH = 1.35
 PIXEL_JUMP_RANGE = 140
 PIXEL_JUMP_DELAY = 0.12
 LONE_PIXEL_DAMAGE_MULTIPLIER = 1.5
-PENCIL_DAMAGE = 22.0
+PENCIL_DAMAGE = 30.0
 PENCIL_INTERVAL = 0.55
 PENCIL_RANGE = 300.0
 PENCIL_PROJECTILE_SPEED = 680.0
@@ -88,7 +88,7 @@ MINE_CHAIN_STEP = 0.16
 MINE_TRIGGER_RADIUS = 15
 MINE_BLAST_RADIUS = 54
 MINE_FLASH_TIME = 0.20
-MINE_DAMAGE = 42
+MINE_DAMAGE = 48
 
 
 HELMET_DAMAGE_MULTIPLIER = 1.25
@@ -198,7 +198,7 @@ TU3_PIXEL_WARNING = 0.82
 TU3_PIXEL_STEP_WARNING = 0.58
 TU3_PIXEL_ACTIVE = 0.34
 
-FINAL_HP = 3500
+FINAL_HP = 6500
 FINAL_DAMAGE = 24
 FINAL_SPEED = 54
 FINAL_KEEP_DISTANCE = 135.0
@@ -270,7 +270,7 @@ class Upgrade(Enum):
 MOUSE_ORBIT_RADIUS = 76
 MOUSE_ORBIT_PERIOD = 2.1
 MOUSE_HEAD_RADIUS = 9
-MOUSE_DAMAGE = 22
+MOUSE_DAMAGE = 25
 MOUSE_HIT_INTERVAL = 0.45
 
 
@@ -296,7 +296,7 @@ class WeaponStats:
 WEAPON_STATS = {
     WeaponKind.PENCIL: WeaponStats(PENCIL_DAMAGE, PENCIL_INTERVAL, PENCIL_RANGE,
                                    PENCIL_PROJECTILE_SPEED, PENCIL_PROJECTILE_RADIUS),
-    WeaponKind.TIGER: WeaponStats(26, 0.98, 275, 745, 10),
+    WeaponKind.TIGER: WeaponStats(30, 0.98, 275, 745, 10),
 }
 
 
@@ -331,10 +331,10 @@ class EnemyStats:
 
 
 ENEMY_STATS = {
-    EnemyKind.PROFESSOR: EnemyStats(hp=36, damage=9, speed=78, xp=3, radius=20, spawn_weight=16),
-    EnemyKind.EXAM: EnemyStats(hp=28, damage=14, speed=EXAM_DASH_SPEEDS[0], xp=2, radius=18, spawn_weight=33),
-    EnemyKind.COMPUTER: EnemyStats(hp=53, damage=9, speed=70, xp=3, radius=25, spawn_weight=26),
-    EnemyKind.DEADLINE: EnemyStats(hp=32, damage=13, speed=150, xp=3, radius=21, spawn_weight=25),
+    EnemyKind.PROFESSOR: EnemyStats(hp=36, damage=9, speed=78, xp=4, radius=20, spawn_weight=16),
+    EnemyKind.EXAM: EnemyStats(hp=28, damage=14, speed=EXAM_DASH_SPEEDS[0], xp=3, radius=18, spawn_weight=33),
+    EnemyKind.COMPUTER: EnemyStats(hp=53, damage=9, speed=70, xp=4, radius=25, spawn_weight=26),
+    EnemyKind.DEADLINE: EnemyStats(hp=32, damage=13, speed=150, xp=4, radius=21, spawn_weight=25),
 }
 
 SPAWN_OPENING_WEIGHTS = (14, 36, 26, 24)
@@ -346,4 +346,12 @@ BOSS_STATS = {
     BossKind.FINAL: EnemyStats(hp=FINAL_HP, damage=FINAL_DAMAGE, speed=FINAL_SPEED, xp=0, radius=34, spawn_weight=0),
 }
 
-BOSS_SCHEDULE = {BossKind.TU1: 45, BossKind.TU2: 100, BossKind.TU3: 155, BossKind.FINAL: 205}
+BOSS_SCHEDULE = {BossKind.TU1: 20, BossKind.TU2: 60, BossKind.TU3: 105, BossKind.FINAL: 165}
+BOSS_MIN_GAP = 15.0
+
+VAQUITA_HP = 25.0
+VAQUITA_THRESHOLD = .40
+VAQUITA_LIFETIME = 8.0
+VAQUITA_RADIUS = 38.0
+VAQUITA_MAX_APPEARANCES = 2
+VAQUITA_COOLDOWN = 50.0

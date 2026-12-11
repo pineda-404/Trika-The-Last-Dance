@@ -119,19 +119,40 @@ def draw_kernel(screen,attack,debug):
         pygame.draw.rect(screen,(255,211,112),window,3)
 
 
+CAM_PALETTE = (
+    (0.0, (18, 34, 132)), (.06, (31, 71, 225)), (.20, (23, 197, 245)),
+    (.45, (52, 231, 135)), (.72, (255, 236, 65)), (1.0, (237, 57, 32)),
+    (1.4, (202, 32, 39)),
+)
+
+
+def cam_color(strength):
+    for (low, first), (high, second) in zip(CAM_PALETTE, CAM_PALETTE[1:]):
+        if strength <= high:
+            return pygame.Color(first).lerp(second, (strength - low) / (high - low))
+    return pygame.Color(CAM_PALETTE[-1][1])
+
+
 @lru_cache(maxsize=6)
 def activation_surface(seeds, scales, radius, cam):
     base = pygame.Surface(FIELD.size, pygame.SRCALPHA)
+    rings = []
     for (x, y), weight in zip(seeds, scales):
         center = (round(x - FIELD.left), round(y - FIELD.top))
         for r in range(round(radius), 0, -2):
-            strength = min(1, weight * exp(-0.5 * (2.5 * r / radius)**2))
+            strength = weight * exp(-0.5 * (2.5 * r / radius)**2)
             if cam:
-                color = pygame.Color(40, 115, 240).lerp((255, 90, 45), strength)
+                rings.append((strength, center, r))
+                continue
             else:
+                strength = min(1, strength)
                 color = pygame.Color(102, 74, 175).lerp((184, 119, 239), strength)
             color.a = round(215 * strength)
             pygame.draw.circle(base, color, center, r)
+    for strength, center, r in sorted(rings):
+        color = cam_color(strength)
+        color.a = round(190 * min(1, strength / .24))
+        pygame.draw.circle(base, color, center, r)
     outline=pygame.Surface(FIELD.size,pygame.SRCALPHA)
     from math import sqrt, log
     threshold=.45 if cam else .22

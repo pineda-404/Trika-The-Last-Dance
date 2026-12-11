@@ -11,7 +11,6 @@ import pygame
 from game.config import (
     ARENA_SIZE,
     BossKind,
-    COMBAT_TIME_LIMIT,
     PLAYFIELD_BOTTOM,
     PLAYFIELD_LEFT,
     PLAYFIELD_RIGHT,
@@ -206,7 +205,7 @@ def simulate_match(seed: int = 42) -> None:
     route = [pygame.Vector2(point) for point in ((350, 195), (930, 195), (930, 525), (350, 525))]
     next_point = 0
     seen_patterns = set()
-    while world.outcome is None:
+    while world.outcome is None and world.elapsed_time < 600:
         if world.player.position.distance_squared_to(route[next_point]) <= 32**2:
             next_point = (next_point + 1) % len(route)
         world.upgrade_choice = 1 if world.progression.upgrade_pending else None
@@ -216,8 +215,9 @@ def simulate_match(seed: int = 42) -> None:
             seen_patterns.add(attack.pattern)
     bosses = ", ".join(sorted(world.spawned_bosses)) or "ninguno"
     patterns = ", ".join(pattern.value for pattern in FinalPattern if pattern in seen_patterns) or "ninguno"
-    elapsed = COMBAT_TIME_LIMIT - world.time_remaining
-    print(f"{world.outcome.value}: {elapsed:.2f} s, {world.player.hp:.1f} HP, nivel {world.progression.level}, "
+    elapsed = world.elapsed_time
+    label = world.outcome.value if world.outcome is not None else "EN_CURSO"
+    print(f"{label}: {elapsed:.2f} s, {world.player.hp:.1f} HP, nivel {world.progression.level}, "
           f"{world.phase}/3 piezas, jefes: {bosses} (semilla {seed}, dt=1/{TARGET_FPS} s).")
     print(f"Patrones activados: {patterns}.")
 
