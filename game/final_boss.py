@@ -32,7 +32,8 @@ PARTIAL = (FinalPattern.RGB, FinalPattern.GRID)
 FINAL = (FinalPattern.NETWORK, FinalPattern.DIFFUSION)
 CLAW_MARKS = ((-45, -25, 20), (-16, -51, 22), (18, -52, 21), (48, -29, 18), (0, 16, 41))
 DIFFUSION_WARNING = 1.6
-LASER_WIDTH = 10
+LASER_WIDTH = 18
+LASER_REACH = 780
 CHANNELS = tuple(RGBChannel)
 NETWORK_VARIANTS = (NetworkVariant.MEDIUM, NetworkVariant.DOUBLE, NetworkVariant.LARGE)
 NetworkSegment = tuple[Vector2, Vector2]
@@ -62,6 +63,7 @@ class FinalAttack:
     network_batch: NetworkBatch | None = None
     network_fade: float = 0.0
     enraged: bool = False
+    rgb_direction: int = 1
 
     @property
     def nodes(self) -> tuple[Vector2, ...]:
@@ -147,10 +149,12 @@ def claw_marks(attack: FinalAttack):
 
 def laser_segments(attack: FinalAttack, boss: Boss):
     progress = 0 if attack.phase == AttackPhase.WARNING else 1 - attack.remaining / cfg.FINAL_RGB_DURATION
+    # Barre en el sentido inicial y regresa por el arco ya recorrido.
+    sweep = 35 * min(progress / .6, (1 - progress) / .4)
     segments = []
     for offset in (-32, 0, 32):
-        direction = Vector2(1, 0).rotate(attack.angle + offset + 35 * progress)
-        segments.append((boss.position + direction * 80, boss.position + direction * 580))
+        direction = Vector2(1, 0).rotate(attack.angle + offset + attack.rgb_direction * sweep)
+        segments.append((boss.position + direction * 80, boss.position + direction * LASER_REACH))
     return segments
 
 
@@ -183,6 +187,7 @@ def begin_warning(attack: FinalAttack, player: Player, rng: Random, *, giant: bo
         attack.network_fade = 0.0
         warn_network_stage(attack, player)
     elif attack.pattern == FinalPattern.RGB:
+        attack.rgb_direction = rng.choice((-1, 1))
         attack.remaining = cfg.FINAL_RGB_WARNING
     elif attack.pattern == FinalPattern.DIFFUSION:
         attack.remaining = DIFFUSION_WARNING

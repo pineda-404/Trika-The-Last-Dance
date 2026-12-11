@@ -46,7 +46,7 @@ FINAL_COURSE = (CoursePattern.METEORS, CoursePattern.RASTER)
 FINAL_DAMAGE_BY_PATTERN = {CoursePattern.FOURIER:30, CoursePattern.CLONES:28, CoursePattern.MASK:25,
                            CoursePattern.RASTER:32, CoursePattern.METEORS:38}
 FIELD = Rect(cfg.PLAYFIELD_LEFT, cfg.PLAYFIELD_TOP, cfg.PLAYFIELD_WIDTH, cfg.PLAYFIELD_HEIGHT)
-KERNEL_CELL = 32
+KERNEL_CELL = 36
 KERNEL_GRID = 5
 KERNEL_STEP = .30
 KERNEL_WEIGHTS = (1,2,1,2,4,2,1,2,1)
@@ -172,21 +172,31 @@ def begin_course(pattern: CoursePattern, position: Vector2, rng=None, origin=Non
         attack.angle = rng.uniform(-8,8)
     elif pattern == CoursePattern.KERNEL:
         size=KERNEL_GRID*KERNEL_CELL
-        # Una amenaza cerca del jugador y otra en una zona independiente.
-        anchors=varied_points(rng,center,2,size//2+10,260,480)
-        areas=[]
-        for anchor in anchors:
-            rect=Rect(0,0,size,size); rect.center=anchor
-            areas.append(rect)
-        # Respaldo determinista si el muestreo cerca de una esquina no separa las dos.
-        if areas[0].inflate(100,100).colliderect(areas[1]):
-            far=max((Vector2(x,y) for x in (FIELD.left+size//2+10,FIELD.right-size//2-10)
-                     for y in (FIELD.top+size//2+10,FIELD.bottom-size//2-10)),
-                    key=lambda q:q.distance_squared_to(Vector2(areas[0].center)))
-            areas[1].center=far
+        # Una matriz por franja, con un pasillo libre entre ellas.
+        areas = []
+        for column in range(4):
+            left = FIELD.left + column * FIELD.width // 4 + 8
+            right = FIELD.left + (column + 1) * FIELD.width // 4 - size - 8
+            x = rng.randint(left, right)
+            y = rng.randint(FIELD.top + 8, FIELD.bottom - size - 8)
+            if left - 8 <= center.x < right + size + 8:
+                x = max(left, min(right, round(center.x) - size // 2))
+                y = max(FIELD.top + 8, min(FIELD.bottom - size - 8, round(center.y) - size // 2))
+            areas.append(Rect(x, y, size, size))
         attack.kernel_areas=tuple(areas)
         attack.kernel_values=tuple(tuple(rng.randrange(1,10) for _ in range(KERNEL_GRID**2)) for _ in areas)
-    elif pattern in (CoursePattern.GAUSSIAN, CoursePattern.CAM):
+    elif pattern == CoursePattern.CAM:
+        # Una fuente por sector con posición aleatoria y margen para el radio del mapa.
+        radius = gaussian_radius(attack)
+        attack.seeds = tuple(
+            Vector2(rng.uniform(FIELD.left + col * FIELD.width / 3 + radius,
+                                FIELD.left + (col + 1) * FIELD.width / 3 - radius),
+                    rng.uniform(FIELD.top + row * FIELD.height / 2 + radius,
+                                FIELD.top + (row + 1) * FIELD.height / 2 - radius))
+            for row in range(2) for col in range(3)
+        )
+        attack.heat_scales = tuple(rng.uniform(.82, 1.12) for _ in attack.seeds)
+    elif pattern == CoursePattern.GAUSSIAN:
         # Solapamiento suave con centros y amplitudes variables.
         attack.seeds = varied_points(rng, center, 3, 115, 235, 440)
         if any(a.distance_to(b)<220 for i,a in enumerate(attack.seeds) for b in attack.seeds[i+1:]):
@@ -202,12 +212,14 @@ def begin_course(pattern: CoursePattern, position: Vector2, rng=None, origin=Non
         attack.refuge = make_refuge(position, rng)
         attack.tiles = jpeg_targets(attack.refuge)
     elif pattern == CoursePattern.RASTER:
-        # Dos abanicos abiertos, no un cuadrilátero cerrado con una X.
-        anchors = varied_points(rng, center, 2, 145, 335, 440)
+        # Una malla por cuadrante, con variación en posición, giro y tamaño.
+        anchors = [Vector2(FIELD.left + (col + rng.uniform(.40, .60)) * FIELD.width / 2,
+                           FIELD.top + (row + rng.uniform(.42, .58)) * FIELD.height / 2)
+                   for row in range(2) for col in range(2)]
         meshes=[]
-        for i,anchor in enumerate(anchors):
+        for anchor in anchors:
             angle=rng.uniform(0,360)
-            scale=rng.uniform(.78,1.02)
+            scale=rng.uniform(1.28,1.55)
             offsets=((0,0),(-108,-55),(-65,-112),(27,-123),(115,-63),(126,32))
             mesh=tuple(anchor+(Vector2(o)*scale).rotate(angle) for o in offsets)
             # Trasladar el abanico completo dentro del piso, sin deformar caras.

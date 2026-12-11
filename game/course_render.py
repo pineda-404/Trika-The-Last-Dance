@@ -85,8 +85,20 @@ def draw_fourier(screen, attack, debug):
     screen.blit(layer,(0,0))
     for radius,points in bands:
         color=palette[radius]
-        pygame.draw.lines(screen,color,False,points,7 if attack.active else 2)
-        if attack.active: pygame.draw.aalines(screen,(255,248,230),False,points)
+        if attack.active:
+            # El contorno separa la onda del fondo. La punta marca el frente que avanza.
+            pygame.draw.lines(screen, (27, 31, 49), False, points, 12)
+            pygame.draw.lines(screen, color, False, points, 8)
+            pygame.draw.aalines(screen, (255, 248, 230), False, points)
+            forward = (points[-1] - points[0]).normalize()
+            side = forward.rotate(90)
+            head = points[-1]
+            marker = (head + forward * 7, head - forward * 7 + side * 7,
+                      head - forward * 7 - side * 7)
+            pygame.draw.polygon(screen, (255, 248, 230), marker)
+            pygame.draw.polygon(screen, (27, 31, 49), marker, 2)
+        else:
+            pygame.draw.lines(screen, color, False, points, 2)
         if debug:
             for a,b in zip(points,points[1:]):
                 if a==b: continue
